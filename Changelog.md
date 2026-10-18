@@ -11,7 +11,6 @@
   - `VirtAddr57` and `VirtAddrRT` are available through the `virt_addr_57` and `virt_addr_rt` features.
   - [add `VirtAddr57/RT` support for `Page`](https://github.com/rust-osdev/x86_64/pull/619)
     - Generalize `Page` and page ranges over virtual-address validity policies, including five-level page indices.
-    - TLB invalidation now accepts fixed-width and runtime virtual addresses.
 
 ## Fixes
 
