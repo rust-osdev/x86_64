@@ -10,14 +10,12 @@ use super::iter::{MappedPage, MappedPageItem, MappedPageTableIter};
 use super::{MappedPageTable, PageTableFrameMapping};
 use crate::structures::paging::frame::PhysFrameRangeInclusive;
 use crate::structures::paging::page::PageRangeInclusive;
-use crate::structures::paging::{
-    PageSize, PageTableFlags, PhysFrame, Size1GiB, Size2MiB, Size4KiB,
-};
+use crate::structures::paging::{PageSize, PageTableFlags, Size1GiB, Size2MiB, Size4KiB};
 
 /// A contiguous range of [`MappedPage`]s.
 pub struct MappedPageRangeInclusive<S: PageSize = Size4KiB> {
     page_range: PageRangeInclusive<S>,
-    frame_start: PhysFrame<S>,
+    frame_range: PhysFrameRangeInclusive<S>,
     flags: PageTableFlags,
 }
 
@@ -29,13 +27,7 @@ impl<S: PageSize> MappedPageRangeInclusive<S> {
 
     /// Returns the frame range.
     pub fn frame_range(&self) -> PhysFrameRangeInclusive<S> {
-        let start = self.frame_start;
-        let end = if self.page_range.start > self.page_range.end {
-            start - (self.page_range.start - self.page_range.end)
-        } else {
-            start + (self.page_range.end - self.page_range.start)
-        };
-        PhysFrameRangeInclusive { start, end }
+        self.frame_range
     }
 
     /// Returns the page table flags.
@@ -50,7 +42,8 @@ impl<S: PageSize> MappedPageRangeInclusive<S> {
 
     /// Returns whether this is an identity mapping.
     pub fn is_identity_mapped(&self) -> bool {
-        self.page_range.start.start_address().as_u64() == self.frame_start.start_address().as_u64()
+        self.page_range.start.start_address().as_u64()
+            == self.frame_range.start.start_address().as_u64()
     }
 }
 
@@ -68,9 +61,8 @@ impl<S: PageSize> TryFrom<RangeInclusive<MappedPage<S>>> for MappedPageRangeIncl
             end: value.end().page,
         };
 
-        let frame_start = value.start().frame;
         let frame_range = PhysFrameRangeInclusive {
-            start: frame_start,
+            start: value.start().frame,
             end: value.end().frame,
         };
         if page_range.len() != frame_range.len() {
@@ -84,7 +76,7 @@ impl<S: PageSize> TryFrom<RangeInclusive<MappedPage<S>>> for MappedPageRangeIncl
 
         Ok(Self {
             page_range,
-            frame_start,
+            frame_range,
             flags,
         })
     }
