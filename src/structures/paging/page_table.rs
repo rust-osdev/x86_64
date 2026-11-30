@@ -4,8 +4,7 @@ use core::fmt;
 #[cfg(feature = "step_trait")]
 use core::iter::Step;
 use core::ops::{Index, IndexMut};
-#[cfg(feature = "memory_encryption")]
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::{PageSize, PhysFrame, Size4KiB};
 use crate::addr::PhysAddr;
@@ -13,7 +12,6 @@ use crate::addr::PhysAddr;
 use crate::structures::mem_encrypt::PHYSICAL_ADDRESS_MASK;
 
 use bitflags::bitflags;
-use const_fn::const_fn;
 
 /// The error returned by the `PageTableEntry::frame` method.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -26,42 +24,201 @@ pub enum FrameError {
 }
 
 /// A 64-bit page table entry.
-#[derive(Clone)]
+///
+/// The raw value is stored in an `AtomicU64` because the CPU updates the
+/// `ACCESSED` and `DIRTY` bits of live entries on its own, without any software
+/// instruction, and other CPUs may walk the same tables. An atomic access is
+/// what keeps those hardware updates well-defined; a plain `u64` would race
+/// with them.
+///
+/// The accessors and setters here use [`Ordering::Relaxed`], which is enough
+/// for the hardware's accessed/dirty updates. When a stronger ordering is
+/// needed, e.g. [`Ordering::Release`] to publish a new table to other CPUs,
+/// use the atomic operations such as [`load`](Self::load) and
+/// [`store`](Self::store), which work on the raw value.
+///
+/// Methods that take `&mut self` need exclusive access, so they are for entries
+/// that are private or that you hold the lock on. Methods that take `&self`
+/// work through shared access and are the ones to use on a live entry.
+///
+/// Because the value is read atomically, [`bits`](Self::bits),
+/// [`is_unused`](Self::is_unused) and [`flags`](Self::flags) are not `const`.
+/// [`new`](Self::new), [`from_bits`](Self::from_bits) and [`PageTable::new`]
+/// are, so static and const tables still work.
 #[repr(transparent)]
-pub struct PageTableEntry {
-    entry: u64,
+pub struct PageTableEntry(AtomicU64);
+
+#[inline(always)]
+#[cfg(not(feature = "memory_encryption"))]
+fn physical_address_mask() -> u64 {
+    0x000f_ffff_ffff_f000
+}
+
+#[inline(always)]
+#[cfg(feature = "memory_encryption")]
+fn physical_address_mask() -> u64 {
+    PHYSICAL_ADDRESS_MASK.load(Ordering::Relaxed) & !0xfff
+}
+
+#[inline]
+fn flags_from_bits(bits: u64) -> PageTableFlags {
+    PageTableFlags::from_bits_retain(bits & !physical_address_mask())
+}
+
+#[inline]
+fn addr_from_bits(bits: u64) -> PhysAddr {
+    PhysAddr::new(bits & physical_address_mask())
+}
+
+#[inline]
+fn frame_from_bits(bits: u64, is_level_1_entry: bool) -> Result<PhysFrame, FrameError> {
+    let flags = flags_from_bits(bits);
+    if !flags.contains(PageTableFlags::PRESENT) {
+        Err(FrameError::FrameNotPresent)
+    } else if !is_level_1_entry && flags.contains(PageTableFlags::HUGE_PAGE) {
+        Err(FrameError::HugeFrame)
+    } else {
+        Ok(PhysFrame::containing_address(addr_from_bits(bits)))
+    }
 }
 
 impl PageTableEntry {
     /// Creates an unused page table entry.
     #[inline]
     pub const fn new() -> Self {
-        PageTableEntry { entry: 0 }
+        Self(AtomicU64::new(0))
+    }
+
+    /// Returns the raw 64-bit value of this entry.
+    ///
+    /// This uses [`Ordering::Relaxed`].
+    ///
+    /// Every 64-bit value is a valid `PageTableEntry` representation. Reserved
+    /// bits are rejected by the hardware when a present entry is used, not when
+    /// the entry is built.
+    #[inline]
+    pub fn bits(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// Creates an entry from its raw 64-bit value.
+    ///
+    /// Every 64-bit value is a valid `PageTableEntry` representation. Reserved
+    /// bits are rejected by the hardware when a present entry is used, not when
+    /// the entry is built.
+    #[inline]
+    pub const fn from_bits(bits: u64) -> Self {
+        Self(AtomicU64::new(bits))
+    }
+
+    /// Sets the raw 64-bit value of this entry.
+    ///
+    /// This uses [`Ordering::Relaxed`].
+    #[inline]
+    pub fn set_bits(&mut self, bits: u64) {
+        self.0.store(bits, Ordering::Relaxed);
+    }
+
+    /// Loads the raw 64-bit value of this entry with the given ordering.
+    #[inline]
+    pub fn load(&self, order: Ordering) -> u64 {
+        self.0.load(order)
+    }
+
+    /// Stores a raw 64-bit value with the given ordering.
+    #[inline]
+    pub fn store(&self, bits: u64, order: Ordering) {
+        self.0.store(bits, order);
+    }
+
+    /// Stores a raw 64-bit value and returns the previous one.
+    #[inline]
+    pub fn swap(&self, bits: u64, order: Ordering) -> u64 {
+        self.0.swap(bits, order)
+    }
+
+    /// Compares the raw value against `current` and replaces it with `new` if
+    /// they are equal.
+    ///
+    /// Returns the previous raw value on success, and the current one on
+    /// failure.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `failure` is [`Ordering::Release`] or [`Ordering::AcqRel`].
+    #[inline]
+    pub fn compare_exchange(
+        &self,
+        current: u64,
+        new: u64,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u64, u64> {
+        self.0.compare_exchange(current, new, success, failure)
+    }
+
+    /// Compares the raw value against `current` and replaces it with `new` if
+    /// they are equal, allowing spurious failures.
+    ///
+    /// Returns the previous raw value on success, and the current one on
+    /// failure.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `failure` is [`Ordering::Release`] or [`Ordering::AcqRel`].
+    #[inline]
+    pub fn compare_exchange_weak(
+        &self,
+        current: u64,
+        new: u64,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u64, u64> {
+        self.0.compare_exchange_weak(current, new, success, failure)
+    }
+
+    /// Bitwise ANDs the raw value with `bits` and returns the previous one.
+    #[inline]
+    pub fn fetch_and(&self, bits: u64, order: Ordering) -> u64 {
+        self.0.fetch_and(bits, order)
+    }
+
+    /// Bitwise ORs the raw value with `bits` and returns the previous one.
+    #[inline]
+    pub fn fetch_or(&self, bits: u64, order: Ordering) -> u64 {
+        self.0.fetch_or(bits, order)
     }
 
     /// Returns whether this entry is zero.
+    ///
+    /// This uses [`Ordering::Relaxed`].
     #[inline]
-    pub const fn is_unused(&self) -> bool {
-        self.entry == 0
+    pub fn is_unused(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == 0
     }
 
     /// Sets this entry to zero.
+    ///
+    /// This uses [`Ordering::Relaxed`].
     #[inline]
     pub fn set_unused(&mut self) {
-        self.entry = 0;
+        self.0.store(0, Ordering::Relaxed);
     }
 
     /// Returns the flags of this entry.
+    ///
+    /// This uses [`Ordering::Relaxed`].
     #[inline]
-    #[const_fn(cfg(not(feature = "memory_encryption")))]
-    pub const fn flags(&self) -> PageTableFlags {
-        PageTableFlags::from_bits_retain(self.entry & !Self::physical_address_mask())
+    pub fn flags(&self) -> PageTableFlags {
+        flags_from_bits(self.0.load(Ordering::Relaxed))
     }
 
     /// Returns the physical address mapped by this entry, might be zero.
+    ///
+    /// This uses [`Ordering::Relaxed`].
     #[inline]
     pub fn addr(&self) -> PhysAddr {
-        PhysAddr::new(self.entry & Self::physical_address_mask())
+        addr_from_bits(self.0.load(Ordering::Relaxed))
     }
 
     /// Returns the physical frame mapped by this entry.
@@ -74,46 +231,51 @@ impl PageTableEntry {
     /// - `FrameError::FrameNotPresent` if the entry doesn't have the `PRESENT` flag set.
     /// - `FrameError::HugeFrame` if the entry has the `HUGE_PAGE` flag set (for huge pages the
     ///   `addr` function must be used) and `is_level_1_entry` is `false`
+    ///
+    /// This uses [`Ordering::Relaxed`].
     #[inline]
     pub fn frame(&self, is_level_1_entry: bool) -> Result<PhysFrame, FrameError> {
-        if !self.flags().contains(PageTableFlags::PRESENT) {
-            Err(FrameError::FrameNotPresent)
-        } else if !is_level_1_entry && self.flags().contains(PageTableFlags::HUGE_PAGE) {
-            Err(FrameError::HugeFrame)
-        } else {
-            Ok(PhysFrame::containing_address(self.addr()))
-        }
+        frame_from_bits(self.0.load(Ordering::Relaxed), is_level_1_entry)
     }
 
     /// Map the entry to the specified physical address with the specified flags.
+    ///
+    /// This uses [`Ordering::Relaxed`].
     #[inline]
     pub fn set_addr(&mut self, addr: PhysAddr, flags: PageTableFlags) {
         assert!(addr.is_aligned(Size4KiB::SIZE));
-        self.entry = (addr.as_u64()) | flags.bits();
+        self.0
+            .store(addr.as_u64() | flags.bits(), Ordering::Relaxed);
     }
 
     /// Map the entry to the specified physical frame with the specified flags.
+    ///
+    /// This uses [`Ordering::Relaxed`].
     #[inline]
     pub fn set_frame(&mut self, frame: PhysFrame, flags: PageTableFlags) {
-        self.set_addr(frame.start_address(), flags)
+        self.set_addr(frame.start_address(), flags);
     }
 
     /// Sets the flags of this entry.
+    ///
+    /// This is a relaxed load followed by a relaxed store, so it can overwrite
+    /// an `ACCESSED` or `DIRTY` bit the CPU set in between. Use it only when the
+    /// entry is not being updated concurrently; otherwise use
+    /// [`fetch_or`](Self::fetch_or) or [`fetch_and`](Self::fetch_and).
     #[inline]
     pub fn set_flags(&mut self, flags: PageTableFlags) {
-        self.entry = self.addr().as_u64() | flags.bits();
+        let bits = self.0.load(Ordering::Relaxed);
+        self.0.store(
+            addr_from_bits(bits).as_u64() | flags.bits(),
+            Ordering::Relaxed,
+        );
     }
+}
 
-    #[inline(always)]
-    #[cfg(not(feature = "memory_encryption"))]
-    const fn physical_address_mask() -> u64 {
-        0x000f_ffff_ffff_f000
-    }
-
-    #[inline(always)]
-    #[cfg(feature = "memory_encryption")]
-    fn physical_address_mask() -> u64 {
-        PHYSICAL_ADDRESS_MASK.load(Ordering::Relaxed) & !0xfff
+impl Clone for PageTableEntry {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self::from_bits(self.bits())
     }
 }
 
@@ -214,6 +376,9 @@ const ENTRY_COUNT: usize = 512;
 /// This struct implements the `Index` and `IndexMut` traits, so the entries can be accessed
 /// through index operations. For example, `page_table[15]` returns the 16th page table entry.
 ///
+/// The entries are [`PageTableEntry`]s and are stored atomically, so a table that the CPU can
+/// walk can be shared with it. See [`PageTableEntry`] for which access to use.
+///
 /// Note that while this type implements [`Clone`], the users must be careful not to introduce
 /// mutable aliasing by using the cloned page tables.
 #[repr(align(4096))]
@@ -227,9 +392,8 @@ impl PageTable {
     /// Creates an empty page table.
     #[inline]
     pub const fn new() -> Self {
-        const EMPTY: PageTableEntry = PageTableEntry::new();
         PageTable {
-            entries: [EMPTY; ENTRY_COUNT],
+            entries: [const { PageTableEntry::new() }; ENTRY_COUNT],
         }
     }
 
@@ -505,6 +669,130 @@ impl PageTableLevel {
     /// Returns the alignment for the address space described by an entry in a table of this level.
     pub const fn entry_address_space_alignment(self) -> u64 {
         1u64 << (((self as u8 - 1) * 9) + 12)
+    }
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+    use core::sync::atomic::Ordering;
+
+    /// The address and the flags live in disjoint halves of the entry, so
+    /// changing one must leave the other alone.
+    #[test]
+    fn page_table_entry_accessors() {
+        let mut entry = PageTableEntry::new();
+        assert!(entry.is_unused());
+        assert_eq!(entry.bits(), 0);
+
+        entry.set_addr(
+            PhysAddr::new(0x1000),
+            PageTableFlags::PRESENT | PageTableFlags::WRITABLE,
+        );
+        assert!(!entry.is_unused());
+        assert_eq!(entry.addr(), PhysAddr::new(0x1000));
+        assert!(entry.flags().contains(PageTableFlags::PRESENT));
+        assert!(entry.flags().contains(PageTableFlags::WRITABLE));
+
+        entry.set_frame(
+            PhysFrame::containing_address(PhysAddr::new(0x2000)),
+            PageTableFlags::PRESENT,
+        );
+        assert_eq!(entry.addr(), PhysAddr::new(0x2000));
+        assert_eq!(
+            entry.frame(true).unwrap(),
+            PhysFrame::containing_address(PhysAddr::new(0x2000))
+        );
+        assert!(!entry.flags().contains(PageTableFlags::WRITABLE));
+
+        entry.set_flags(PageTableFlags::PRESENT | PageTableFlags::NO_EXECUTE);
+        assert_eq!(entry.addr(), PhysAddr::new(0x2000));
+        assert!(entry.flags().contains(PageTableFlags::NO_EXECUTE));
+
+        // A raw store has to reach the typed accessors too.
+        entry.store(0x3000 | PageTableFlags::PRESENT.bits(), Ordering::Relaxed);
+        assert_eq!(entry.addr(), PhysAddr::new(0x3000));
+        assert!(entry.flags().contains(PageTableFlags::PRESENT));
+
+        entry.set_unused();
+        assert!(entry.is_unused());
+        assert_eq!(entry.bits(), 0);
+    }
+
+    #[test]
+    fn page_table_entry_frame_errors() {
+        let mut entry = PageTableEntry::new();
+        assert_eq!(entry.frame(true), Err(FrameError::FrameNotPresent));
+
+        entry.set_addr(
+            PhysAddr::new(0x1000),
+            PageTableFlags::PRESENT | PageTableFlags::HUGE_PAGE,
+        );
+        assert_eq!(entry.frame(false), Err(FrameError::HugeFrame));
+        assert!(entry.frame(true).is_ok());
+    }
+
+    /// `Clone` must copy the value rather than aliasing the entry, so the
+    /// snapshot outlives later writes to the table.
+    #[test]
+    fn page_table_entry_clone_takes_a_snapshot() {
+        let mut entry = PageTableEntry::from_bits(0x1001);
+        let snapshot = entry.clone();
+        entry.set_unused();
+        assert_eq!(snapshot.bits(), 0x1001);
+        assert_eq!(entry.bits(), 0);
+    }
+
+    /// The read-modify-write operations report the value they found, which is
+    /// what lets a caller keep an accessed or dirty bit the CPU set in between.
+    #[test]
+    fn page_table_entry_atomic_read_modify_write() {
+        let entry = PageTableEntry::from_bits(0x3001);
+
+        assert_eq!(
+            entry.compare_exchange(0x1001, 0x4001, Ordering::AcqRel, Ordering::Acquire),
+            Err(0x3001)
+        );
+        assert_eq!(
+            entry.compare_exchange(0x3001, 0x4001, Ordering::AcqRel, Ordering::Acquire),
+            Ok(0x3001)
+        );
+
+        let previous = entry.fetch_or(PageTableFlags::DIRTY.bits(), Ordering::AcqRel);
+        assert_eq!(previous, 0x4001);
+        assert_eq!(
+            entry.load(Ordering::Relaxed),
+            0x4001 | PageTableFlags::DIRTY.bits()
+        );
+
+        let previous = entry.fetch_and(!PageTableFlags::DIRTY.bits(), Ordering::AcqRel);
+        assert_eq!(previous, 0x4001 | PageTableFlags::DIRTY.bits());
+        assert_eq!(entry.load(Ordering::Relaxed), 0x4001);
+    }
+
+    /// Kernels cast pointers to these types, so the sizes and alignments are
+    /// part of the contract.
+    #[test]
+    fn page_table_layout() {
+        assert_eq!(core::mem::size_of::<PageTableEntry>(), 8);
+        assert_eq!(core::mem::size_of::<PageTable>(), 4096);
+        assert_eq!(core::mem::align_of::<PageTable>(), 4096);
+    }
+
+    #[test]
+    fn page_table_api() {
+        let mut table = PageTable::new();
+        assert!(table.is_empty());
+
+        table[0].set_addr(PhysAddr::new(0x1000), PageTableFlags::PRESENT);
+        assert!(!table.is_empty());
+        assert_eq!(table[0].addr(), PhysAddr::new(0x1000));
+
+        table[PageTableIndex::new(1)].set_addr(PhysAddr::new(0x2000), PageTableFlags::PRESENT);
+        assert_eq!(table.iter().filter(|entry| !entry.is_unused()).count(), 2);
+
+        table.zero();
+        assert!(table.is_empty());
     }
 }
 
