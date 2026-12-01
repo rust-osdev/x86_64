@@ -23,7 +23,13 @@ mod validity;
 
 #[cfg(all(target_arch = "x86_64", feature = "virt_addr_rt"))]
 pub use rt::{RuntimeValidity, VirtAddrRT};
+pub(crate) use validity::SavedBits;
 pub use validity::{FixedValidity, VirtAddrValidity};
+
+// Used by paging tests to simulate address-width changes in isolated processes without actually
+// reading or modifying CR4.
+#[cfg(all(test, target_arch = "x86_64", feature = "virt_addr_rt"))]
+pub(crate) use rt::tests as runtime_tests;
 
 /// Canonicalizes the given address with the given number of bits.
 #[inline]
@@ -218,6 +224,7 @@ where
     ///
     /// This function panics if the address is not canonical for the current `VirtAddr` type.
     #[inline]
+    #[track_caller]
     pub const fn new(addr: u64) -> Self {
         // TODO: Replace with .ok().expect(msg) when that works on stable.
         match Self::try_new(addr) {
@@ -274,19 +281,54 @@ where
     where
         U: Into<u64>,
     {
-        self.align_down_u64(align.into())
+        Self::new_truncate(align_down(self.0, align.into()))
     }
 
-    /// Aligns the virtual address downwards to the given alignment.
+    #[cfg_attr(not(feature = "step_trait"), allow(rustdoc::broken_intra_doc_links))]
+    /// Add an offset to a virtual address.
     ///
-    /// This variant accepts the alignment as a `u64` for internal users.
+    /// This function performs normal arithmetic addition and doesn't jump the
+    /// address gap. If you're looking for a successor operation that jumps the
+    /// address gap, use [`Step::forward`].
+    ///
+    /// This function returns `None` on overflow or if the result is not a
+    /// canonical address.
     #[inline]
-    pub(crate) const fn align_down_u64(self, align: u64) -> Self {
-        Self::new_truncate(align_down(self.0, align))
+    pub const fn checked_add(self, rhs: u64) -> Option<Self> {
+        unsafe { self.checked_add_with_bits(rhs, BITS) }
+    }
+
+    #[cfg_attr(not(feature = "step_trait"), allow(rustdoc::broken_intra_doc_links))]
+    /// Subtract an offset from a virtual address.
+    ///
+    /// This function performs normal arithmetic subtraction and doesn't jump
+    /// the address gap. If you're looking for a predecessor operation that
+    /// jumps the address gap, use [`Step::backward`].
+    ///
+    /// This function returns `None` on overflow or if the result is not a
+    /// canonical address.
+    #[inline]
+    pub const fn checked_sub(self, rhs: u64) -> Option<Self> {
+        unsafe { self.checked_sub_with_bits(rhs, BITS) }
     }
 }
 
 impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
+    /// Aligns the virtual address downwards to the given alignment.
+    ///
+    /// This internal variant accepts the alignment as a `u64` and preserves the
+    /// validity policy of the address.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the alignment is not greater than the half
+    /// of the size of the address space.
+    #[inline]
+    pub(crate) const unsafe fn align_down_u64(self, align: u64) -> Self {
+        // Clearing low address bits cannot change the canonical sign extension.
+        VirtAddrGeneric(align_down(self.0, align), PhantomData)
+    }
+
     /// Creates a new virtual address, without any checks.
     ///
     /// ## Safety
@@ -371,6 +413,52 @@ impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
         PageTableIndex::new_truncate((self.0 >> 12 >> ((level as u8 - 1) * 9)) as u16)
     }
 
+    #[cfg_attr(not(feature = "step_trait"), allow(rustdoc::broken_intra_doc_links))]
+    /// Add an offset to a virtual address.
+    ///
+    /// This function performs normal arithmetic addition and doesn't jump the
+    /// address gap. If you're looking for a successor operation that jumps the
+    /// address gap, use [`Step::forward`].
+    ///
+    /// This function returns `None` on overflow or if the result is not a
+    /// canonical address.
+    #[inline]
+    const unsafe fn checked_add_with_bits(self, rhs: u64, bits: usize) -> Option<Self> {
+        let Some(addr) = self.0.checked_add(rhs) else {
+            return None;
+        };
+
+        let res = unsafe { try_new_with_bits(addr, bits) };
+        let Ok(addr) = res else {
+            return None;
+        };
+
+        Some(addr)
+    }
+
+    #[cfg_attr(not(feature = "step_trait"), allow(rustdoc::broken_intra_doc_links))]
+    /// Subtract an offset from a virtual address.
+    ///
+    /// This function performs normal arithmetic subtraction and doesn't jump
+    /// the address gap. If you're looking for a predecessor operation that
+    /// jumps the address gap, use [`Step::backward`].
+    ///
+    /// This function returns `None` on overflow or if the result is not a
+    /// canonical address.
+    #[inline]
+    const unsafe fn checked_sub_with_bits(self, rhs: u64, bits: usize) -> Option<Self> {
+        let Some(addr) = self.0.checked_sub(rhs) else {
+            return None;
+        };
+
+        let res = unsafe { try_new_with_bits(addr, bits) };
+        let Ok(addr) = res else {
+            return None;
+        };
+
+        Some(addr)
+    }
+
     /// Checks whether the virtual address has the demanded alignment.
     #[inline]
     pub fn is_aligned<U>(self, align: U) -> bool
@@ -386,19 +474,10 @@ impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
         align_down(self.0, align) == self.0
     }
 
-    /// Tries to create a checked virtual address for an internal policy-generic API.
-    ///
-    /// Runtime policies use the cached current address-space mode during this construction.
-    #[inline]
-    pub(crate) fn try_new_with_validity(addr: u64) -> Result<Self, VirtAddrNotValid> {
-        // SAFETY: `V::bits()` is valid for `V`, so this is safe.
-        unsafe { try_new_with_bits(addr, V::bits()) }
-    }
-
     // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
     #[cfg(feature = "step_trait")]
     pub(crate) fn steps_between_impl(start: &Self, end: &Self) -> (usize, Option<usize>) {
-        if let Some(steps) = Self::steps_between_u64(start, end) {
+        if let Some(steps) = Self::steps_between_with_bits(start, end, V::SavedBits::save()) {
             let steps = usize::try_from(steps).ok();
             (steps.unwrap_or(usize::MAX), steps)
         } else {
@@ -406,24 +485,38 @@ impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
         }
     }
 
-    /// An implementation of steps_between that returns u64. Note that this
-    /// function always returns the exact bound, so it doesn't need to return a
-    /// lower and upper bound like steps_between does.
-    pub(crate) fn steps_between_u64(start: &Self, end: &Self) -> Option<u64> {
-        let mask = (1u64 << V::bits()) - 1;
+    /// Returns the exact number of steps between two addresses at the given width.
+    #[inline]
+    pub(crate) fn steps_between_with_bits(
+        start: &Self,
+        end: &Self,
+        bits: V::SavedBits,
+    ) -> Option<u64> {
+        let mask = (1u64 << bits.bits()) - 1;
         (end.0 & mask).checked_sub(start.0 & mask)
     }
 
     // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
     #[inline]
     pub(crate) fn forward_checked_impl(start: Self, count: usize) -> Option<Self> {
-        Self::forward_checked_u64(start, u64::try_from(count).ok()?)
+        Self::forward_checked_with_bits(start, u64::try_from(count).ok()?, V::SavedBits::save())
     }
 
-    /// An implementation of forward_checked that takes u64 instead of usize.
+    // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
     #[inline]
-    pub(crate) fn forward_checked_u64(start: Self, count: u64) -> Option<Self> {
-        let bits = V::bits();
+    #[cfg_attr(not(feature = "step_trait"), allow(dead_code))]
+    pub(crate) fn backward_checked_impl(start: Self, count: usize) -> Option<Self> {
+        Self::backward_checked_with_bits(start, u64::try_from(count).ok()?, V::SavedBits::save())
+    }
+
+    /// Steps forward at the given width, skipping the address gap.
+    #[inline]
+    pub(crate) fn forward_checked_with_bits(
+        start: Self,
+        count: u64,
+        bits: V::SavedBits,
+    ) -> Option<Self> {
+        let bits = bits.bits();
         let mask = (1u64 << bits) - 1;
         let addr = (start.as_u64() & mask).checked_add(count)?;
         (addr <= mask).then(|| unsafe {
@@ -432,11 +525,14 @@ impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
         })
     }
 
-    /// An implementation of backward_checked that takes u64 instead of usize.
-    #[cfg(feature = "step_trait")]
+    /// Steps backward at the given width, skipping the address gap.
     #[inline]
-    pub(crate) fn backward_checked_u64(start: Self, count: u64) -> Option<Self> {
-        let bits = V::bits();
+    pub(crate) fn backward_checked_with_bits(
+        start: Self,
+        count: u64,
+        bits: V::SavedBits,
+    ) -> Option<Self> {
+        let bits = bits.bits();
         let mask = (1u64 << bits) - 1;
         let addr = (start.0 & mask).checked_sub(count)?;
         // SAFETY: `bits` is the width of `V`.
@@ -490,41 +586,25 @@ impl<V: VirtAddrValidity> fmt::Pointer for VirtAddrGeneric<V> {
 impl<V: VirtAddrValidity> Add<u64> for VirtAddrGeneric<V> {
     type Output = Self;
 
-    #[cfg_attr(not(feature = "step_trait"), allow(rustdoc::broken_intra_doc_links))]
     /// Add an offset to a virtual address.
     ///
-    /// This function performs normal arithmetic addition and doesn't jump the
-    /// address gap. If you're looking for a successor operation that jumps the
-    /// address gap, use [`Step::forward`].
-    ///
-    /// # Panics
-    ///
-    /// This function will panic on overflow or if the result is not a
-    /// canonical address.
+    /// This function panics when [`VirtAddr::checked_add`] returns `None`.
     #[inline]
+    #[track_caller]
     fn add(self, rhs: u64) -> Self::Output {
-        Self::try_new_with_validity(
-            self.0
-                .checked_add(rhs)
-                .expect("attempt to add with overflow"),
-        )
-        .expect("attempt to add resulted in non-canonical virtual address")
+        unsafe {
+            self.checked_add_with_bits(rhs, V::current_bits())
+                .expect("attempt to add with overflow or resulted in non-canonical virtual address")
+        }
     }
 }
 
 impl<V: VirtAddrValidity> AddAssign<u64> for VirtAddrGeneric<V> {
-    #[cfg_attr(not(feature = "step_trait"), allow(rustdoc::broken_intra_doc_links))]
     /// Add an offset to a virtual address.
     ///
-    /// This function performs normal arithmetic addition and doesn't jump the
-    /// address gap. If you're looking for a successor operation that jumps the
-    /// address gap, use [`Step::forward`].
-    ///
-    /// # Panics
-    ///
-    /// This function will panic on overflow or if the result is not a
-    /// canonical address.
+    /// This function panics when [`VirtAddr::checked_add`] returns `None`.
     #[inline]
+    #[track_caller]
     fn add_assign(&mut self, rhs: u64) {
         *self = *self + rhs;
     }
@@ -533,41 +613,26 @@ impl<V: VirtAddrValidity> AddAssign<u64> for VirtAddrGeneric<V> {
 impl<V: VirtAddrValidity> Sub<u64> for VirtAddrGeneric<V> {
     type Output = Self;
 
-    #[cfg_attr(not(feature = "step_trait"), allow(rustdoc::broken_intra_doc_links))]
     /// Subtract an offset from a virtual address.
     ///
-    /// This function performs normal arithmetic subtraction and doesn't jump
-    /// the address gap. If you're looking for a predecessor operation that
-    /// jumps the address gap, use [`Step::backward`].
-    ///
-    /// # Panics
-    ///
-    /// This function will panic on overflow or if the result is not a
-    /// canonical address.
+    /// This function panics when [`VirtAddr::checked_sub`] returns `None`.
     #[inline]
+    #[track_caller]
     fn sub(self, rhs: u64) -> Self::Output {
-        Self::try_new_with_validity(
-            self.0
-                .checked_sub(rhs)
-                .expect("attempt to subtract with overflow"),
-        )
-        .expect("attempt to subtract resulted in non-canonical virtual address")
+        unsafe {
+            self.checked_sub_with_bits(rhs, V::current_bits()).expect(
+                "attempt to subtract with overflow or resulted in non-canonical virtual address",
+            )
+        }
     }
 }
 
 impl<V: VirtAddrValidity> SubAssign<u64> for VirtAddrGeneric<V> {
-    #[cfg_attr(not(feature = "step_trait"), allow(rustdoc::broken_intra_doc_links))]
     /// Subtract an offset from a virtual address.
     ///
-    /// This function performs normal arithmetic subtraction and doesn't jump
-    /// the address gap. If you're looking for a predecessor operation that
-    /// jumps the address gap, use [`Step::backward`].
-    ///
-    /// # Panics
-    ///
-    /// This function will panic on overflow or if the result is not a
-    /// canonical address.
+    /// This function panics when [`VirtAddr::checked_sub`] returns `None`.
     #[inline]
+    #[track_caller]
     fn sub_assign(&mut self, rhs: u64) {
         *self = *self - rhs;
     }
@@ -582,6 +647,7 @@ impl<V: VirtAddrValidity> Sub<VirtAddrGeneric<V>> for VirtAddrGeneric<V> {
     ///
     /// This function will panic on overflow.
     #[inline]
+    #[track_caller]
     fn sub(self, rhs: VirtAddrGeneric<V>) -> Self::Output {
         self.as_u64()
             .checked_sub(rhs.as_u64())
@@ -621,7 +687,7 @@ impl<V: VirtAddrValidity> Step for VirtAddrGeneric<V> {
 
     #[inline]
     fn backward_checked(start: Self, count: usize) -> Option<Self> {
-        Self::backward_checked_u64(start, u64::try_from(count).ok()?)
+        Self::backward_checked_impl(start, count)
     }
 
     #[inline]
@@ -676,6 +742,7 @@ impl PhysAddr {
     /// If the `memory_encryption` feature has been enabled and an encryption bit has been
     /// configured, this also panics if the encryption bit is manually set in the address.
     #[inline]
+    #[track_caller]
     #[const_fn(cfg(not(feature = "memory_encryption")))]
     pub const fn new(addr: u64) -> Self {
         // TODO: Replace with .ok().expect(msg) when that works on stable.
@@ -742,6 +809,42 @@ impl PhysAddr {
     #[inline]
     pub const fn is_null(self) -> bool {
         self.0 == 0
+    }
+
+    /// Add an offset to a physical address.
+    ///
+    /// This function returns `None` on overflow or if the result is not a
+    /// valid physical address.
+    #[inline]
+    #[const_fn(cfg(not(feature = "memory_encryption")))]
+    pub const fn checked_add(self, rhs: u64) -> Option<Self> {
+        let Some(addr) = self.0.checked_add(rhs) else {
+            return None;
+        };
+
+        let Ok(addr) = Self::try_new(addr) else {
+            return None;
+        };
+
+        Some(addr)
+    }
+
+    /// Subtract an offset from a physical address.
+    ///
+    /// This function returns `None` on overflow or if the result is not a
+    /// valid physical address.
+    #[inline]
+    #[const_fn(cfg(not(feature = "memory_encryption")))]
+    pub const fn checked_sub(self, rhs: u64) -> Option<Self> {
+        let Some(addr) = self.0.checked_sub(rhs) else {
+            return None;
+        };
+
+        let Ok(addr) = Self::try_new(addr) else {
+            return None;
+        };
+
+        Some(addr)
     }
 
     /// Aligns the physical address upwards to the given alignment.
@@ -841,13 +944,16 @@ impl fmt::Pointer for PhysAddr {
 impl Add<u64> for PhysAddr {
     type Output = Self;
     #[inline]
+    #[track_caller]
     fn add(self, rhs: u64) -> Self::Output {
-        PhysAddr::new(self.0.checked_add(rhs).unwrap())
+        self.checked_add(rhs)
+            .expect("attempt to add with overflow or resulted in invalid physical address")
     }
 }
 
 impl AddAssign<u64> for PhysAddr {
     #[inline]
+    #[track_caller]
     fn add_assign(&mut self, rhs: u64) {
         *self = *self + rhs;
     }
@@ -856,13 +962,16 @@ impl AddAssign<u64> for PhysAddr {
 impl Sub<u64> for PhysAddr {
     type Output = Self;
     #[inline]
+    #[track_caller]
     fn sub(self, rhs: u64) -> Self::Output {
-        PhysAddr::new(self.0.checked_sub(rhs).unwrap())
+        self.checked_sub(rhs)
+            .expect("attempt to subtract with overflow or resulted in invalid physical address")
     }
 }
 
 impl SubAssign<u64> for PhysAddr {
     #[inline]
+    #[track_caller]
     fn sub_assign(&mut self, rhs: u64) {
         *self = *self - rhs;
     }
@@ -871,6 +980,7 @@ impl SubAssign<u64> for PhysAddr {
 impl Sub<PhysAddr> for PhysAddr {
     type Output = u64;
     #[inline]
+    #[track_caller]
     fn sub(self, rhs: PhysAddr) -> Self::Output {
         self.as_u64().checked_sub(rhs.as_u64()).unwrap()
     }
@@ -889,6 +999,7 @@ impl kani::Arbitrary for PhysAddr {
 ///
 /// Panics if the alignment is not a power of two.
 #[inline]
+#[track_caller]
 pub const fn align_down(addr: u64, align: u64) -> u64 {
     assert!(align.is_power_of_two(), "`align` must be a power of two");
     addr & !(align - 1)
@@ -900,6 +1011,7 @@ pub const fn align_down(addr: u64, align: u64) -> u64 {
 ///
 /// Panics if the alignment is not a power of two or if an overflow occurs.
 #[inline]
+#[track_caller]
 pub const fn align_up(addr: u64, align: u64) -> u64 {
     assert!(align.is_power_of_two(), "`align` must be a power of two");
     let align_mask = align - 1;

@@ -62,6 +62,7 @@ impl<S: PageSize> PhysFrame<S> {
     ///
     /// This function will panic if the resulting address is not valid.
     #[inline]
+    #[track_caller]
     #[const_fn(cfg(not(feature = "memory_encryption")))]
     pub fn from_pfn(pfn: u64) -> Self {
         match Self::try_from_pfn(pfn) {
@@ -154,6 +155,42 @@ impl<S: PageSize> PhysFrame<S> {
         self.start_address.as_u64() / S::SIZE
     }
 
+    /// Add an offset to a frame.
+    ///
+    /// This function returns `None` on overflow or if the result does not have a
+    /// valid physical address.
+    #[inline]
+    #[const_fn(cfg(not(feature = "memory_encryption")))]
+    pub const fn checked_add(self, rhs: u64) -> Option<Self> {
+        let Some(offset) = rhs.checked_mul(S::SIZE) else {
+            return None;
+        };
+
+        let Some(addr) = self.start_address().checked_add(offset) else {
+            return None;
+        };
+
+        Some(Self::containing_address(addr))
+    }
+
+    /// Subtract an offset from a frame.
+    ///
+    /// This function returns `None` on overflow or if the result does not have a
+    /// valid physical address.
+    #[inline]
+    #[const_fn(cfg(not(feature = "memory_encryption")))]
+    pub const fn checked_sub(self, rhs: u64) -> Option<Self> {
+        let Some(offset) = rhs.checked_mul(S::SIZE) else {
+            return None;
+        };
+
+        let Some(addr) = self.start_address().checked_sub(offset) else {
+            return None;
+        };
+
+        Some(Self::containing_address(addr))
+    }
+
     /// Returns a range of frames, exclusive `end`.
     #[inline]
     pub const fn range(start: PhysFrame<S>, end: PhysFrame<S>) -> PhysFrameRange<S> {
@@ -183,13 +220,16 @@ impl<S: PageSize> fmt::Debug for PhysFrame<S> {
 impl<S: PageSize> Add<u64> for PhysFrame<S> {
     type Output = Self;
     #[inline]
+    #[track_caller]
     fn add(self, rhs: u64) -> Self::Output {
-        PhysFrame::containing_address(self.start_address() + rhs * S::SIZE)
+        self.checked_add(rhs)
+            .expect("attempt to add with overflow or resulted in invalid physical address")
     }
 }
 
 impl<S: PageSize> AddAssign<u64> for PhysFrame<S> {
     #[inline]
+    #[track_caller]
     fn add_assign(&mut self, rhs: u64) {
         *self = *self + rhs;
     }
@@ -198,13 +238,16 @@ impl<S: PageSize> AddAssign<u64> for PhysFrame<S> {
 impl<S: PageSize> Sub<u64> for PhysFrame<S> {
     type Output = Self;
     #[inline]
+    #[track_caller]
     fn sub(self, rhs: u64) -> Self::Output {
-        PhysFrame::containing_address(self.start_address() - rhs * S::SIZE)
+        self.checked_sub(rhs)
+            .expect("attempt to subtract with overflow or resulted in invalid physical address")
     }
 }
 
 impl<S: PageSize> SubAssign<u64> for PhysFrame<S> {
     #[inline]
+    #[track_caller]
     fn sub_assign(&mut self, rhs: u64) {
         *self = *self - rhs;
     }
@@ -213,6 +256,7 @@ impl<S: PageSize> SubAssign<u64> for PhysFrame<S> {
 impl<S: PageSize> Sub<PhysFrame<S>> for PhysFrame<S> {
     type Output = u64;
     #[inline]
+    #[track_caller]
     fn sub(self, rhs: PhysFrame<S>) -> Self::Output {
         (self.start_address - rhs.start_address) / S::SIZE
     }
