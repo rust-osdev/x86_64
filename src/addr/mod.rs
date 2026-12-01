@@ -23,7 +23,13 @@ mod validity;
 
 #[cfg(all(target_arch = "x86_64", feature = "virt_addr_rt"))]
 pub use rt::{RuntimeValidity, VirtAddrRT};
+pub(crate) use validity::SavedBits;
 pub use validity::{FixedValidity, VirtAddrValidity};
+
+// Used by paging tests to simulate address-width changes in isolated processes without actually
+// reading or modifying CR4.
+#[cfg(all(test, target_arch = "x86_64", feature = "virt_addr_rt"))]
+pub(crate) use rt::tests as runtime_tests;
 
 /// Canonicalizes the given address with the given number of bits.
 #[inline]
@@ -471,7 +477,7 @@ impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
     // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
     #[cfg(feature = "step_trait")]
     pub(crate) fn steps_between_impl(start: &Self, end: &Self) -> (usize, Option<usize>) {
-        if let Some(steps) = Self::steps_between_u64(start, end) {
+        if let Some(steps) = Self::steps_between_with_bits(start, end, V::SavedBits::save()) {
             let steps = usize::try_from(steps).ok();
             (steps.unwrap_or(usize::MAX), steps)
         } else {
@@ -479,24 +485,38 @@ impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
         }
     }
 
-    /// An implementation of steps_between that returns u64. Note that this
-    /// function always returns the exact bound, so it doesn't need to return a
-    /// lower and upper bound like steps_between does.
-    pub(crate) fn steps_between_u64(start: &Self, end: &Self) -> Option<u64> {
-        let mask = (1u64 << V::bits()) - 1;
+    /// Returns the exact number of steps between two addresses at the given width.
+    #[inline]
+    pub(crate) fn steps_between_with_bits(
+        start: &Self,
+        end: &Self,
+        bits: V::SavedBits,
+    ) -> Option<u64> {
+        let mask = (1u64 << bits.bits()) - 1;
         (end.0 & mask).checked_sub(start.0 & mask)
     }
 
     // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
     #[inline]
     pub(crate) fn forward_checked_impl(start: Self, count: usize) -> Option<Self> {
-        Self::forward_checked_u64(start, u64::try_from(count).ok()?)
+        Self::forward_checked_with_bits(start, u64::try_from(count).ok()?, V::SavedBits::save())
     }
 
-    /// An implementation of forward_checked that takes u64 instead of usize.
+    // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
     #[inline]
-    pub(crate) fn forward_checked_u64(start: Self, count: u64) -> Option<Self> {
-        let bits = V::bits();
+    #[cfg_attr(not(feature = "step_trait"), allow(dead_code))]
+    pub(crate) fn backward_checked_impl(start: Self, count: usize) -> Option<Self> {
+        Self::backward_checked_with_bits(start, u64::try_from(count).ok()?, V::SavedBits::save())
+    }
+
+    /// Steps forward at the given width, skipping the address gap.
+    #[inline]
+    pub(crate) fn forward_checked_with_bits(
+        start: Self,
+        count: u64,
+        bits: V::SavedBits,
+    ) -> Option<Self> {
+        let bits = bits.bits();
         let mask = (1u64 << bits) - 1;
         let addr = (start.as_u64() & mask).checked_add(count)?;
         (addr <= mask).then(|| unsafe {
@@ -505,10 +525,14 @@ impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
         })
     }
 
-    /// An implementation of backward_checked that takes u64 instead of usize.
+    /// Steps backward at the given width, skipping the address gap.
     #[inline]
-    pub(crate) fn backward_checked_u64(start: Self, count: u64) -> Option<Self> {
-        let bits = V::bits();
+    pub(crate) fn backward_checked_with_bits(
+        start: Self,
+        count: u64,
+        bits: V::SavedBits,
+    ) -> Option<Self> {
+        let bits = bits.bits();
         let mask = (1u64 << bits) - 1;
         let addr = (start.0 & mask).checked_sub(count)?;
         // SAFETY: `bits` is the width of `V`.
@@ -569,7 +593,7 @@ impl<V: VirtAddrValidity> Add<u64> for VirtAddrGeneric<V> {
     #[track_caller]
     fn add(self, rhs: u64) -> Self::Output {
         unsafe {
-            self.checked_add_with_bits(rhs, V::bits())
+            self.checked_add_with_bits(rhs, V::current_bits())
                 .expect("attempt to add with overflow or resulted in non-canonical virtual address")
         }
     }
@@ -596,7 +620,7 @@ impl<V: VirtAddrValidity> Sub<u64> for VirtAddrGeneric<V> {
     #[track_caller]
     fn sub(self, rhs: u64) -> Self::Output {
         unsafe {
-            self.checked_sub_with_bits(rhs, V::bits()).expect(
+            self.checked_sub_with_bits(rhs, V::current_bits()).expect(
                 "attempt to subtract with overflow or resulted in non-canonical virtual address",
             )
         }
@@ -663,7 +687,7 @@ impl<V: VirtAddrValidity> Step for VirtAddrGeneric<V> {
 
     #[inline]
     fn backward_checked(start: Self, count: usize) -> Option<Self> {
-        Self::backward_checked_u64(start, u64::try_from(count).ok()?)
+        Self::backward_checked_impl(start, count)
     }
 
     #[inline]

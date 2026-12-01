@@ -6,8 +6,8 @@ use core::sync::atomic::{AtomicU8, Ordering};
 #[cfg(feature = "virt_addr_57")]
 use super::VirtAddr57;
 use super::{
-    VirtAddr48, VirtAddrGeneric, VirtAddrNotValid, VirtAddrValidity, align_down, align_up,
-    canonicalize_with_bits, new_truncate_with_bits, try_new_with_bits,
+    SavedBits, VirtAddr48, VirtAddrGeneric, VirtAddrNotValid, VirtAddrValidity, align_down,
+    align_up, canonicalize_with_bits, new_truncate_with_bits, try_new_with_bits,
 };
 
 /// The runtime virtual-address validity policy.
@@ -19,6 +19,31 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RuntimeValidity;
 
+/// A snapshot of the cached runtime address width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RuntimeBits(u8);
+
+impl crate::sealed::Sealed for RuntimeBits {}
+
+impl Default for RuntimeBits {
+    #[inline]
+    fn default() -> Self {
+        Self(48)
+    }
+}
+
+impl SavedBits for RuntimeBits {
+    #[inline]
+    fn save() -> Self {
+        Self(cached_virtual_address_bits() as _)
+    }
+
+    #[inline]
+    fn bits(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
 /// A virtual address checked against the current address-space mode when created.
 ///
 /// This alias is available only on `x86_64` with the `virt_addr_rt` feature.
@@ -27,7 +52,9 @@ pub type VirtAddrRT = VirtAddrGeneric<RuntimeValidity>;
 impl crate::sealed::Sealed for RuntimeValidity {}
 
 impl VirtAddrValidity for RuntimeValidity {
-    fn bits() -> usize {
+    type SavedBits = RuntimeBits;
+
+    fn current_bits() -> usize {
         cached_virtual_address_bits()
     }
 }
@@ -231,7 +258,7 @@ impl TryFrom<VirtAddr57> for VirtAddrRT {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use core::ops::{Add, AddAssign, Sub, SubAssign};
 
     #[cfg(feature = "step_trait")]
@@ -239,7 +266,7 @@ mod tests {
 
     use super::*;
 
-    fn run_in_each_address_mode(test_name: &str) -> Option<u8> {
+    pub(crate) fn run_in_each_address_mode(test_name: &str) -> Option<u8> {
         const TEST_WIDTH: &str = "X86_64_TEST_L5_ADDRESS_BITS";
         let Ok(bits) = std::env::var(TEST_WIDTH) else {
             // This launches two child processes, each running only the named test, so its global
@@ -266,8 +293,13 @@ mod tests {
         };
         let bits = bits.parse::<u8>().unwrap();
         assert!(matches!(bits, 48 | 57));
-        CURRENT_VIRTUAL_ADDRESS_BITS.store(bits, Ordering::Relaxed);
+        set_cached_width(bits);
         Some(bits)
+    }
+
+    pub(crate) fn set_cached_width(bits: u8) {
+        assert!(matches!(bits, 0 | 48 | 57));
+        CURRENT_VIRTUAL_ADDRESS_BITS.store(bits, Ordering::Relaxed);
     }
 
     #[test]
