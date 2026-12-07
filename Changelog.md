@@ -3,12 +3,13 @@
 ## Breaking changes
 
 - [Page Range types (`PageRange` and `PageRangeInclusive`) now jump the address space gap instead of panicking](https://github.com/rust-osdev/x86_64/pull/622)
+  - `len()` and `size()` now count only valid pages for ranges spanning the gap.
 
 ## New Features
 
 - [Add `checked_add()` and `checked_sub()` to `VirtAddr`, `PhysAddr`, `Page`, and `PhysFrame`](https://github.com/rust-osdev/x86_64/pull/616)
 
-## Fixes
+## Fixes for `0.16.0-rc.0`
 
 - [Add `#[track_caller]` to `MappedPage::add()` and `MappedPageItem::add()`](https://github.com/rust-osdev/x86_64/pull/616)
 
