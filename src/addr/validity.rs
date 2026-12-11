@@ -1,6 +1,6 @@
 //! Virtual-address validity and fixed-width validity policies.
 
-use core::{fmt, hash::Hash};
+use core::hash::Hash;
 
 /// A policy for virtual-address validity.
 ///
@@ -39,12 +39,6 @@ use core::{fmt, hash::Hash};
 /// let _ = VirtAddrGeneric::<FixedValidity<57>>::zero();
 /// ```
 pub trait VirtAddrValidity: crate::sealed::Sealed + Copy + Ord + Hash {
-    /// A type that can be used to save the current number of valid bits of this validity.
-    ///
-    /// It's mainly used for the runtime validity, to keep behavior consistent after changing the
-    /// address width.
-    type SavedBits: SavedBits;
-
     /// Returns the number of valid bits in the virtual address.
     ///
     /// If the number of bits may change, this function should return the current number of bits.
@@ -69,18 +63,6 @@ pub trait VirtAddrValidity: crate::sealed::Sealed + Copy + Ord + Hash {
     }
 }
 
-/// A type to save the current number of valid bits of a validity.
-///
-/// The `Default` implementation should provide a valid `Self` without actually reading the current
-/// bits.
-pub trait SavedBits: crate::sealed::Sealed + Copy + Ord + Hash + fmt::Debug + Default {
-    /// Saves the current number of valid bits of a validity.
-    fn save() -> Self;
-
-    /// Returns the saved number of valid bits.
-    fn bits(self) -> usize;
-}
-
 /// A fixed-width virtual-address validity policy.
 ///
 /// `FixedValidity<48>` is always supported. `FixedValidity<57>` is supported with the
@@ -88,48 +70,12 @@ pub trait SavedBits: crate::sealed::Sealed + Copy + Ord + Hash + fmt::Debug + De
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FixedValidity<const BITS: usize>;
 
-/// A [`SavedBits`] that is known at compile time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FixedBits<const BITS: usize>;
-
-impl crate::sealed::Sealed for FixedBits<48> {}
-
-#[cfg(feature = "virt_addr_57")]
-impl crate::sealed::Sealed for FixedBits<57> {}
-
-impl SavedBits for FixedBits<48> {
-    #[inline]
-    fn save() -> Self {
-        Self
-    }
-
-    #[inline]
-    fn bits(self) -> usize {
-        48
-    }
-}
-
-#[cfg(feature = "virt_addr_57")]
-impl SavedBits for FixedBits<57> {
-    #[inline]
-    fn save() -> Self {
-        Self
-    }
-
-    #[inline]
-    fn bits(self) -> usize {
-        57
-    }
-}
-
 impl crate::sealed::Sealed for FixedValidity<48> {}
 
 #[cfg(feature = "virt_addr_57")]
 impl crate::sealed::Sealed for FixedValidity<57> {}
 
 impl VirtAddrValidity for FixedValidity<48> {
-    type SavedBits = FixedBits<48>;
-
     fn current_bits() -> usize {
         48
     }
@@ -137,8 +83,6 @@ impl VirtAddrValidity for FixedValidity<48> {
 
 #[cfg(feature = "virt_addr_57")]
 impl VirtAddrValidity for FixedValidity<57> {
-    type SavedBits = FixedBits<57>;
-
     fn current_bits() -> usize {
         57
     }

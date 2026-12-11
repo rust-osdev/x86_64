@@ -2,16 +2,14 @@
 
 #[cfg(feature = "virt_addr_57")]
 use crate::addr::VirtAddr57;
+use crate::addr::{FixedValidity, VirtAddr48, VirtAddrGeneric, VirtAddrValidity};
+#[cfg(all(feature = "virt_addr_rt", target_arch = "x86_64"))]
+use crate::addr::{RuntimeValidity, VirtAddrRT};
 #[cfg(any(
     feature = "virt_addr_57",
     all(feature = "virt_addr_rt", target_arch = "x86_64")
 ))]
-use crate::addr::VirtAddrNotValid;
-use crate::addr::{
-    FixedValidity, SavedBits, VirtAddr48, VirtAddrGeneric, VirtAddrValidity, canonicalize_with_bits,
-};
-#[cfg(all(feature = "virt_addr_rt", target_arch = "x86_64"))]
-use crate::addr::{RuntimeValidity, VirtAddrRT};
+use crate::addr::{VirtAddrNotValid, canonicalize_with_bits};
 use crate::sealed::Sealed;
 use crate::structures::paging::PageTableIndex;
 use crate::structures::paging::page_table::PageTableLevel;
@@ -177,22 +175,14 @@ impl<S: PageSize, V: VirtAddrValidity> Page<S, V> {
 
     // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
     #[inline]
-    fn steps_between_with_bits_u64(start: &Self, end: &Self, bits: V::SavedBits) -> Option<u64> {
-        VirtAddrGeneric::<V>::steps_between_with_bits(
-            &start.start_address,
-            &end.start_address,
-            bits,
-        )
-        .map(|steps| steps / S::SIZE)
+    fn steps_between_u64(start: &Self, end: &Self) -> Option<u64> {
+        VirtAddrGeneric::<V>::steps_between_u64(&start.start_address, &end.start_address)
+            .map(|steps| steps / S::SIZE)
     }
 
-    #[inline]
-    fn steps_between_with_bits(
-        start: &Self,
-        end: &Self,
-        bits: V::SavedBits,
-    ) -> (usize, Option<usize>) {
-        if let Some(steps) = Self::steps_between_with_bits_u64(start, end, bits) {
+    // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
+    pub(crate) fn steps_between_impl(start: &Self, end: &Self) -> (usize, Option<usize>) {
+        if let Some(steps) = Self::steps_between_u64(start, end) {
             let steps = usize::try_from(steps).ok();
             (steps.unwrap_or(usize::MAX), steps)
         } else {
@@ -201,28 +191,9 @@ impl<S: PageSize, V: VirtAddrValidity> Page<S, V> {
     }
 
     // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
-    #[cfg(any(
-        feature = "step_trait",
-        all(feature = "instructions", target_arch = "x86_64")
-    ))]
-    pub(crate) fn steps_between_impl(start: &Self, end: &Self) -> (usize, Option<usize>) {
-        Self::steps_between_with_bits(start, end, V::SavedBits::save())
-    }
-
-    // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
-    #[cfg(any(
-        feature = "step_trait",
-        all(feature = "instructions", target_arch = "x86_64")
-    ))]
     pub(crate) fn forward_checked_impl(start: Self, count: usize) -> Option<Self> {
-        Self::forward_checked_with_bits(start, count, V::SavedBits::save())
-    }
-
-    #[inline]
-    fn forward_checked_with_bits(start: Self, count: usize, bits: V::SavedBits) -> Option<Self> {
-        let offset = u64::try_from(count).ok()?.checked_mul(S::SIZE)?;
-        let start_address =
-            VirtAddrGeneric::<V>::forward_checked_with_bits(start.start_address, offset, bits)?;
+        let count = u64::try_from(count).ok()?.checked_mul(S::SIZE)?;
+        let start_address = VirtAddrGeneric::<V>::forward_checked_u64(start.start_address, count)?;
         Some(Self {
             start_address,
             size: PhantomData,
@@ -231,12 +202,8 @@ impl<S: PageSize, V: VirtAddrValidity> Page<S, V> {
 
     // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
     #[inline]
-    fn forward_overflowing_with_bits(
-        start: Self,
-        count: usize,
-        bits: V::SavedBits,
-    ) -> (Self, bool) {
-        match Self::forward_checked_with_bits(start, count, bits) {
+    fn forward_overflowing_impl(start: Self, count: usize) -> (Self, bool) {
+        match Self::forward_checked_impl(start, count) {
             Some(next) => (next, false),
             None => (start, true),
         }
@@ -244,10 +211,9 @@ impl<S: PageSize, V: VirtAddrValidity> Page<S, V> {
 
     // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
     #[inline]
-    fn backward_checked_with_bits(start: Self, count: usize, bits: V::SavedBits) -> Option<Self> {
-        let offset = u64::try_from(count).ok()?.checked_mul(S::SIZE)?;
-        let start_address =
-            VirtAddrGeneric::<V>::backward_checked_with_bits(start.start_address, offset, bits)?;
+    fn backward_checked_impl(start: Self, count: usize) -> Option<Self> {
+        let count = u64::try_from(count).ok()?.checked_mul(S::SIZE)?;
+        let start_address = VirtAddrGeneric::<V>::backward_checked_u64(start.start_address, count)?;
         Some(Self {
             start_address,
             size: PhantomData,
@@ -256,33 +222,11 @@ impl<S: PageSize, V: VirtAddrValidity> Page<S, V> {
 
     // FIXME: Move this into the `Step` impl, once `Step` is stabilized.
     #[inline]
-    fn backward_overflowing_with_bits(
-        start: Self,
-        count: usize,
-        bits: V::SavedBits,
-    ) -> (Self, bool) {
-        match Self::backward_checked_with_bits(start, count, bits) {
+    fn backward_overflowing_impl(start: Self, count: usize) -> (Self, bool) {
+        match Self::backward_checked_impl(start, count) {
             Some(next) => (next, false),
             None => (start, true),
         }
-    }
-
-    #[inline]
-    fn validate_ends_and_save_bits(start: Self, end: Self, is_empty: bool) -> V::SavedBits {
-        if is_empty {
-            return V::SavedBits::default();
-        }
-
-        let saved = V::SavedBits::save();
-        let bits = saved.bits();
-        let start = start.start_address.as_u64();
-        let end = end.start_address.as_u64();
-        assert!(
-            canonicalize_with_bits(start, bits) == start
-                && canonicalize_with_bits(end, bits) == end,
-            "page range endpoints must be canonical at the saved virtual address width"
-        );
-        saved
     }
 }
 
@@ -684,15 +628,15 @@ impl<S: PageSize, V: VirtAddrValidity> Step for Page<S, V> {
     }
 
     fn backward_checked(start: Self, count: usize) -> Option<Self> {
-        Self::backward_checked_with_bits(start, count, V::SavedBits::save())
+        Self::backward_checked_impl(start, count)
     }
 
     fn forward_overflowing(start: Self, count: usize) -> (Self, bool) {
-        Self::forward_overflowing_with_bits(start, count, V::SavedBits::save())
+        Self::forward_overflowing_impl(start, count)
     }
 
     fn backward_overflowing(start: Self, count: usize) -> (Self, bool) {
-        Self::backward_overflowing_with_bits(start, count, V::SavedBits::save())
+        Self::backward_overflowing_impl(start, count)
     }
 }
 
@@ -713,6 +657,7 @@ impl<S: PageSize, V: VirtAddrValidity> PageRange<S, V> {
     }
 
     /// Returns the number of pages in the range.
+    ///
     /// With runtime validity, this uses the current address width at the time of the call.
     /// An empty range does not access the cache. If the cache needs initialization, this must
     /// run in Ring 0.
@@ -721,8 +666,7 @@ impl<S: PageSize, V: VirtAddrValidity> PageRange<S, V> {
         if self.is_empty() {
             return 0;
         }
-        Page::steps_between_with_bits_u64(&self.start, &self.end, V::SavedBits::save())
-            .unwrap_or_default()
+        Page::steps_between_u64(&self.start, &self.end).unwrap_or_default()
     }
 
     /// Returns the size in bytes of all pages within the range.
@@ -739,31 +683,25 @@ impl<S: PageSize, V: VirtAddrValidity> IntoIterator for PageRange<S, V> {
 
     type IntoIter = PageRangeIter<S, V>;
 
-    /// Creates an iterator using the address width at the time of this call.
-    /// With runtime validity, a nonempty range initializes the cache if needed (requiring Ring 0).
-    ///
-    /// # Panics
-    ///
-    /// Panics if either endpoint of a nonempty range is not canonical at that width.
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
         PageRangeIter {
             start: self.start,
             end: self.end,
-            bits: Page::validate_ends_and_save_bits(self.start, self.end, self.is_empty()),
         }
     }
 }
 
 /// By-value [`PageRange`] iterator.
 ///
-/// Iteration uses the address width saved at creation. With runtime validity, a returned
-/// page may not be canonical in a later active address-space mode.
+/// With runtime validity, stepping and size hints use the current cached address width.
+/// If the cache needs initialization, these operations must run in Ring 0.
+/// Do not continue using the iterator after changing the address width: its remaining
+/// pages and size hints may change, and its endpoints may no longer be canonical.
 #[derive(Clone, Debug)]
 pub struct PageRangeIter<S: PageSize = Size4KiB, V: VirtAddrValidity = FixedValidity<48>> {
     start: Page<S, V>,
     end: Page<S, V>,
-    bits: V::SavedBits,
 }
 
 impl<S: PageSize, V: VirtAddrValidity> Iterator for PageRangeIter<S, V> {
@@ -772,8 +710,8 @@ impl<S: PageSize, V: VirtAddrValidity> Iterator for PageRangeIter<S, V> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         if self.start < self.end {
-            let n = Page::forward_checked_with_bits(self.start, 1, self.bits)
-                .expect("`Step` invariants not upheld");
+            let n =
+                Page::forward_checked_impl(self.start, 1).expect("`Step` invariants not upheld");
             Some(mem::replace(&mut self.start, n))
         } else {
             None
@@ -782,11 +720,11 @@ impl<S: PageSize, V: VirtAddrValidity> Iterator for PageRangeIter<S, V> {
 
     fn nth(&mut self, n: usize) -> Option<Self::Item> {
         if self.start < self.end
-            && let Some(plus_n) = Page::forward_checked_with_bits(self.start, n, self.bits)
+            && let Some(plus_n) = Page::forward_checked_impl(self.start, n)
             && plus_n < self.end
         {
-            self.start = Page::forward_checked_with_bits(plus_n, 1, self.bits)
-                .expect("`Step` invariants not upheld");
+            self.start =
+                Page::forward_checked_impl(plus_n, 1).expect("`Step` invariants not upheld");
             return Some(plus_n);
         }
 
@@ -796,7 +734,7 @@ impl<S: PageSize, V: VirtAddrValidity> Iterator for PageRangeIter<S, V> {
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         if self.start < self.end {
-            Page::steps_between_with_bits(&self.start, &self.end, self.bits)
+            Page::steps_between_impl(&self.start, &self.end)
         } else {
             (0, Some(0))
         }
@@ -807,8 +745,8 @@ impl<S: PageSize, V: VirtAddrValidity> DoubleEndedIterator for PageRangeIter<S, 
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         if self.start < self.end {
-            self.end = Page::backward_checked_with_bits(self.end, 1, self.bits)
-                .expect("`Step` invariants not upheld");
+            self.end =
+                Page::backward_checked_impl(self.end, 1).expect("`Step` invariants not upheld");
             Some(self.end)
         } else {
             None
@@ -817,11 +755,11 @@ impl<S: PageSize, V: VirtAddrValidity> DoubleEndedIterator for PageRangeIter<S, 
 
     fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
         if self.start < self.end
-            && let Some(minus_n) = Page::backward_checked_with_bits(self.end, n, self.bits)
+            && let Some(minus_n) = Page::backward_checked_impl(self.end, n)
             && minus_n > self.start
         {
-            self.end = Page::backward_checked_with_bits(minus_n, 1, self.bits)
-                .expect("`Step` invariants not upheld");
+            self.end =
+                Page::backward_checked_impl(minus_n, 1).expect("`Step` invariants not upheld");
             return Some(self.end);
         }
 
@@ -874,8 +812,7 @@ impl<S: PageSize, V: VirtAddrValidity> PageRangeInclusive<S, V> {
     #[inline]
     pub fn len(&self) -> u64 {
         if !self.is_empty() {
-            Page::steps_between_with_bits_u64(&self.start, &self.end, V::SavedBits::save())
-                .map_or_default(|count| count + 1)
+            Page::steps_between_u64(&self.start, &self.end).map_or_default(|count| count + 1)
         } else {
             0
         }
@@ -895,19 +832,12 @@ impl<S: PageSize, V: VirtAddrValidity> IntoIterator for PageRangeInclusive<S, V>
 
     type IntoIter = PageRangeInclusiveIter<S, V>;
 
-    /// Creates an iterator using the address width at the time of this call.
-    /// With runtime validity, a nonempty range initializes the cache if needed (requiring Ring 0).
-    ///
-    /// # Panics
-    ///
-    /// Panics if either endpoint of a nonempty range is not canonical at that width.
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
         PageRangeInclusiveIter {
             start: self.start,
             end: self.end,
             exhausted: false,
-            bits: Page::validate_ends_and_save_bits(self.start, self.end, self.is_empty()),
         }
     }
 }
@@ -923,14 +853,15 @@ impl<S: PageSize, V: VirtAddrValidity> fmt::Debug for PageRangeInclusive<S, V> {
 
 /// By-value [`PageRangeInclusive`] iterator.
 ///
-/// Iteration uses the address width saved at creation. With runtime validity, a returned
-/// page may not be canonical in a later active address-space mode.
+/// With runtime validity, stepping and size hints use the current cached address width.
+/// If the cache needs initialization, these operations must run in Ring 0.
+/// Do not continue using the iterator after changing the address width: its remaining
+/// pages and size hints may change, and its endpoints may no longer be canonical.
 #[derive(Clone, Debug)]
 pub struct PageRangeInclusiveIter<S: PageSize = Size4KiB, V: VirtAddrValidity = FixedValidity<48>> {
     start: Page<S, V>,
     end: Page<S, V>,
     exhausted: bool,
-    bits: V::SavedBits,
 }
 
 impl<S: PageSize, V: VirtAddrValidity> PageRangeInclusiveIter<S, V> {
@@ -948,7 +879,7 @@ impl<S: PageSize, V: VirtAddrValidity> Iterator for PageRangeInclusiveIter<S, V>
             return None;
         }
 
-        let (n, o) = Page::forward_overflowing_with_bits(self.start, 1, self.bits);
+        let (n, o) = Page::forward_overflowing_impl(self.start, 1);
 
         self.exhausted = o;
         Some(mem::replace(&mut self.start, n))
@@ -959,8 +890,8 @@ impl<S: PageSize, V: VirtAddrValidity> Iterator for PageRangeInclusiveIter<S, V>
             return None;
         }
 
-        let (plus_n, on) = Page::forward_overflowing_with_bits(self.start, n, self.bits);
-        let (plus_1, o1) = Page::forward_overflowing_with_bits(plus_n, 1, self.bits);
+        let (plus_n, on) = Page::forward_overflowing_impl(self.start, n);
+        let (plus_1, o1) = Page::forward_overflowing_impl(plus_n, 1);
 
         self.start = plus_1;
         self.exhausted = on | o1;
@@ -977,7 +908,7 @@ impl<S: PageSize, V: VirtAddrValidity> Iterator for PageRangeInclusiveIter<S, V>
             return (0, Some(0));
         }
 
-        let hint = Page::steps_between_with_bits(&self.start, &self.end, self.bits);
+        let hint = Page::steps_between_impl(&self.start, &self.end);
         (
             hint.0.saturating_add(1),
             hint.1.and_then(|steps| steps.checked_add(1)),
@@ -992,7 +923,7 @@ impl<S: PageSize, V: VirtAddrValidity> DoubleEndedIterator for PageRangeInclusiv
             return None;
         }
 
-        let (n, o) = Page::backward_overflowing_with_bits(self.end, 1, self.bits);
+        let (n, o) = Page::backward_overflowing_impl(self.end, 1);
 
         self.exhausted = o;
         Some(mem::replace(&mut self.end, n))
@@ -1003,8 +934,8 @@ impl<S: PageSize, V: VirtAddrValidity> DoubleEndedIterator for PageRangeInclusiv
             return None;
         }
 
-        let (minus_n, on) = Page::backward_overflowing_with_bits(self.end, n, self.bits);
-        let (minus_1, o1) = Page::backward_overflowing_with_bits(minus_n, 1, self.bits);
+        let (minus_n, on) = Page::backward_overflowing_impl(self.end, n);
+        let (minus_1, o1) = Page::backward_overflowing_impl(minus_n, 1);
 
         self.end = minus_1;
         self.exhausted = on | o1;
@@ -1041,85 +972,69 @@ mod tests {
 
     #[cfg(all(feature = "virt_addr_rt", target_arch = "x86_64"))]
     #[test]
-    fn runtime_page_iterators_keep_their_saved_width() {
+    fn runtime_page_iterators_use_current_address_width() {
         use crate::addr::runtime_tests::{with_address_mode, without_address_width_reads};
 
-        for (bits, other_bits, addresses) in [
-            (
-                48,
-                57,
-                [
-                    0x7fff_ffff_e000,
-                    0x7fff_ffff_f000,
+        for bits in [48, 57] {
+            with_address_mode(bits, || {
+                let [lower, upper, after] = [
+                    0x0000_7fff_ffff_f000,
                     0xffff_8000_0000_0000,
                     0xffff_8000_0000_1000,
-                ],
-            ),
-            (
-                57,
-                48,
-                [
-                    0x00ff_ffff_ffff_e000,
-                    0x00ff_ffff_ffff_f000,
-                    0xff00_0000_0000_0000,
-                    0xff00_0000_0000_1000,
-                ],
-            ),
-        ] {
-            with_address_mode(bits, || {
-                let [before, lower, upper, after] = addresses.map(|addr| {
+                ]
+                .map(|addr| {
                     Page::<Size4KiB, RuntimeValidity>::containing_address(VirtAddrRT::new(addr))
                 });
-                let exclusive = Page::range(before, after).into_iter();
-                let inclusive = Page::range_inclusive(before, after).into_iter();
-
-                with_address_mode(other_bits, || {
-                    assert_eq!(exclusive.size_hint(), (3, Some(3)));
-                    assert!(exclusive.clone().eq([before, lower, upper]));
-                    assert_eq!(exclusive.clone().nth(2), Some(upper));
-                    assert_eq!(exclusive.rev().nth(2), Some(before));
-                    assert_eq!(inclusive.size_hint(), (4, Some(4)));
-                    assert!(inclusive.clone().rev().eq([after, upper, lower, before]));
-                    assert_eq!(inclusive.clone().nth(2), Some(upper));
-                    assert_eq!(inclusive.clone().nth_back(2), Some(lower));
+                let (exclusive, inclusive) = without_address_width_reads(|| {
+                    (
+                        Page::range(lower, after).into_iter(),
+                        Page::range_inclusive(lower, after).into_iter(),
+                    )
                 });
 
-                without_address_width_reads(|| {
-                    assert!(Page::range(upper, upper).into_iter().next().is_none());
-                    assert!(
-                        Page::range_inclusive(after, before)
-                            .into_iter()
-                            .next_back()
-                            .is_none()
-                    );
-                    assert_eq!(inclusive.size_hint(), (4, Some(4)));
-                    assert!(inclusive.eq([before, lower, upper, after]));
-                });
+                let (count, next, prev) = if bits == 48 {
+                    (2, upper, lower)
+                } else {
+                    // In 57-bit mode, additional pages lie between the two 48-bit halves.
+                    (
+                        (1u64 << 45) - (1u64 << 36) + 2,
+                        Page::containing_address(VirtAddrRT::new(0x0000_8000_0000_0000)),
+                        Page::containing_address(VirtAddrRT::new(0xffff_7fff_ffff_f000)),
+                    )
+                };
+                let hint = |count| {
+                    let count = usize::try_from(count).ok();
+                    (count.unwrap_or(usize::MAX), count)
+                };
+                assert_eq!(exclusive.size_hint(), hint(count));
+                assert_eq!(inclusive.size_hint(), hint(count + 1));
+                assert_eq!(exclusive.clone().nth(1), Some(next));
+                assert_eq!(inclusive.clone().nth(1), Some(next));
+                assert_eq!(exclusive.rev().nth(1), Some(prev));
+                assert_eq!(inclusive.rev().nth(2), Some(prev));
             });
         }
     }
 
     #[cfg(all(feature = "virt_addr_rt", target_arch = "x86_64"))]
     #[test]
-    fn runtime_page_iterators_reject_noncanonical_endpoints_at_creation() {
-        use crate::addr::runtime_tests::with_address_mode;
+    fn empty_runtime_page_ranges_do_not_read_address_width() {
+        use crate::addr::runtime_tests::{with_address_mode, without_address_width_reads};
 
-        with_address_mode(57, || {
-            let stale = Page::<Size4KiB, RuntimeValidity>::containing_address(VirtAddrRT::new(
-                0x0001_0000_0000_1000,
-            ));
-            let zero = Page::containing_address(VirtAddrRT::zero());
-            let upper = Page::containing_address(VirtAddrRT::new(0xffff_8000_0000_0000));
+        let lower = Page::<Size4KiB, RuntimeValidity>::containing_address(VirtAddrRT::zero());
+        let upper = with_address_mode(48, || Page::containing_address(VirtAddrRT::new(0x1000)));
+        without_address_width_reads(|| {
+            let exclusive = Page::range(lower, lower);
+            let inclusive = Page::range_inclusive(upper, lower);
+            assert_eq!(exclusive.len(), 0);
+            assert_eq!(inclusive.len(), 0);
 
-            with_address_mode(48, || {
-                assert!(
-                    std::panic::catch_unwind(|| Page::range(stale, upper).into_iter()).is_err()
-                );
-                assert!(
-                    std::panic::catch_unwind(|| Page::range_inclusive(zero, stale).into_iter())
-                        .is_err()
-                );
-            });
+            let mut exclusive = exclusive.into_iter();
+            let mut inclusive = inclusive.into_iter();
+            assert_eq!(exclusive.size_hint(), (0, Some(0)));
+            assert_eq!(inclusive.size_hint(), (0, Some(0)));
+            assert_eq!(exclusive.next(), None);
+            assert_eq!(inclusive.next_back(), None);
         });
     }
 
