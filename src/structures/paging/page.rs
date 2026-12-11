@@ -122,8 +122,7 @@ impl<S: PageSize, V: VirtAddrValidity> Page<S, V> {
     #[inline]
     pub const fn containing_address(address: VirtAddrGeneric<V>) -> Self {
         Page {
-            // SAFETY: S::SIZE is always less than the half of the address space.
-            start_address: unsafe { address.align_down_u64(S::SIZE) },
+            start_address: address.align_down_u64(S::SIZE),
             size: PhantomData,
         }
     }

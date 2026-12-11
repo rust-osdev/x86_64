@@ -315,16 +315,20 @@ where
 impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
     /// Aligns the virtual address downwards to the given alignment.
     ///
-    /// This internal variant accepts the alignment as a `u64` and preserves the
-    /// validity policy of the address.
+    /// The alignment is capped at `1 << 47` bytes so that rounding down preserves the
+    /// canonical sign bit for both 48-bit and 57-bit addresses without reading the current
+    /// address width. Larger alignments can be valid for 57-bit addresses, but no current
+    /// caller needs them.
     ///
-    /// # Safety
+    /// # Panics
     ///
-    /// The caller must ensure that the alignment is not greater than the half
-    /// of the size of the address space.
+    /// Panics if `align` is not a power of two or exceeds `1 << 47` bytes.
     #[inline]
-    pub(crate) const unsafe fn align_down_u64(self, align: u64) -> Self {
-        // Clearing low address bits cannot change the canonical sign extension.
+    pub(crate) const fn align_down_u64(self, align: u64) -> Self {
+        assert!(
+            align <= (1u64 << 47),
+            "alignment must not exceed 2^47 bytes"
+        );
         VirtAddrGeneric(align_down(self.0, align), PhantomData)
     }
 
