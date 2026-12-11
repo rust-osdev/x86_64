@@ -6,8 +6,8 @@ use core::sync::atomic::{AtomicU8, Ordering};
 #[cfg(feature = "virt_addr_57")]
 use super::VirtAddr57;
 use super::{
-    SavedBits, VirtAddr48, VirtAddrGeneric, VirtAddrNotValid, VirtAddrValidity, align_down,
-    align_up, canonicalize_with_bits, new_truncate_with_bits, try_new_with_bits,
+    VirtAddr48, VirtAddrGeneric, VirtAddrNotValid, VirtAddrValidity, align_down, align_up,
+    canonicalize_with_bits, new_truncate_with_bits, try_new_with_bits,
 };
 
 /// The runtime virtual-address validity policy.
@@ -19,31 +19,6 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RuntimeValidity;
 
-/// A snapshot of the cached runtime address width.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RuntimeBits(u8);
-
-impl crate::sealed::Sealed for RuntimeBits {}
-
-impl Default for RuntimeBits {
-    #[inline]
-    fn default() -> Self {
-        Self(48)
-    }
-}
-
-impl SavedBits for RuntimeBits {
-    #[inline]
-    fn save() -> Self {
-        Self(cached_virtual_address_bits() as _)
-    }
-
-    #[inline]
-    fn bits(self) -> usize {
-        usize::from(self.0)
-    }
-}
-
 /// A virtual address checked against the current address-space mode when created.
 ///
 /// This alias is available only on `x86_64` with the `virt_addr_rt` feature.
@@ -52,8 +27,6 @@ pub type VirtAddrRT = VirtAddrGeneric<RuntimeValidity>;
 impl crate::sealed::Sealed for RuntimeValidity {}
 
 impl VirtAddrValidity for RuntimeValidity {
-    type SavedBits = RuntimeBits;
-
     fn current_bits() -> usize {
         cached_virtual_address_bits()
     }
