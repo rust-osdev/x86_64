@@ -1043,79 +1043,85 @@ mod tests {
     #[cfg(all(feature = "virt_addr_rt", target_arch = "x86_64"))]
     #[test]
     fn runtime_page_iterators_keep_their_saved_width() {
-        use crate::addr::runtime_tests::{run_in_each_address_mode, set_cached_width};
+        use crate::addr::runtime_tests::{with_address_mode, without_address_width_reads};
 
-        let Some(bits) = run_in_each_address_mode(
-            "structures::paging::page::tests::runtime_page_iterators_keep_their_saved_width",
-        ) else {
-            return;
-        };
-        let addresses = match bits {
-            48 => [
-                0x7fff_ffff_e000,
-                0x7fff_ffff_f000,
-                0xffff_8000_0000_0000,
-                0xffff_8000_0000_1000,
-            ],
-            57 => [
-                0x00ff_ffff_ffff_e000,
-                0x00ff_ffff_ffff_f000,
-                0xff00_0000_0000_0000,
-                0xff00_0000_0000_1000,
-            ],
-            _ => unreachable!(),
-        };
-        let [before, lower, upper, after] = addresses.map(|addr| {
-            Page::<Size4KiB, RuntimeValidity>::containing_address(VirtAddrRT::new(addr))
-        });
-        let exclusive = Page::range(before, after).into_iter();
-        let inclusive = Page::range_inclusive(before, after).into_iter();
+        for (bits, other_bits, addresses) in [
+            (
+                48,
+                57,
+                [
+                    0x7fff_ffff_e000,
+                    0x7fff_ffff_f000,
+                    0xffff_8000_0000_0000,
+                    0xffff_8000_0000_1000,
+                ],
+            ),
+            (
+                57,
+                48,
+                [
+                    0x00ff_ffff_ffff_e000,
+                    0x00ff_ffff_ffff_f000,
+                    0xff00_0000_0000_0000,
+                    0xff00_0000_0000_1000,
+                ],
+            ),
+        ] {
+            with_address_mode(bits, || {
+                let [before, lower, upper, after] = addresses.map(|addr| {
+                    Page::<Size4KiB, RuntimeValidity>::containing_address(VirtAddrRT::new(addr))
+                });
+                let exclusive = Page::range(before, after).into_iter();
+                let inclusive = Page::range_inclusive(before, after).into_iter();
 
-        set_cached_width(if bits == 48 { 57 } else { 48 });
+                with_address_mode(other_bits, || {
+                    assert_eq!(exclusive.size_hint(), (3, Some(3)));
+                    assert!(exclusive.clone().eq([before, lower, upper]));
+                    assert_eq!(exclusive.clone().nth(2), Some(upper));
+                    assert_eq!(exclusive.rev().nth(2), Some(before));
+                    assert_eq!(inclusive.size_hint(), (4, Some(4)));
+                    assert!(inclusive.clone().rev().eq([after, upper, lower, before]));
+                    assert_eq!(inclusive.clone().nth(2), Some(upper));
+                    assert_eq!(inclusive.clone().nth_back(2), Some(lower));
+                });
 
-        assert_eq!(exclusive.size_hint(), (3, Some(3)));
-        assert!(exclusive.clone().eq([before, lower, upper]));
-        assert_eq!(exclusive.clone().nth(2), Some(upper));
-        assert_eq!(exclusive.rev().nth(2), Some(before));
-        assert_eq!(inclusive.size_hint(), (4, Some(4)));
-        assert!(inclusive.clone().rev().eq([after, upper, lower, before]));
-        assert_eq!(inclusive.clone().nth(2), Some(upper));
-        assert_eq!(inclusive.clone().nth_back(2), Some(lower));
-
-        set_cached_width(0);
-        assert!(Page::range(upper, upper).into_iter().next().is_none());
-        assert!(
-            Page::range_inclusive(after, before)
-                .into_iter()
-                .next_back()
-                .is_none()
-        );
-        assert_eq!(inclusive.clone().size_hint(), (4, Some(4)));
-        assert!(inclusive.eq([before, lower, upper, after]));
+                without_address_width_reads(|| {
+                    assert!(Page::range(upper, upper).into_iter().next().is_none());
+                    assert!(
+                        Page::range_inclusive(after, before)
+                            .into_iter()
+                            .next_back()
+                            .is_none()
+                    );
+                    assert_eq!(inclusive.size_hint(), (4, Some(4)));
+                    assert!(inclusive.eq([before, lower, upper, after]));
+                });
+            });
+        }
     }
 
     #[cfg(all(feature = "virt_addr_rt", target_arch = "x86_64"))]
     #[test]
     fn runtime_page_iterators_reject_noncanonical_endpoints_at_creation() {
-        use crate::addr::runtime_tests::{run_in_each_address_mode, set_cached_width};
+        use crate::addr::runtime_tests::with_address_mode;
 
-        if run_in_each_address_mode(
-            "structures::paging::page::tests::runtime_page_iterators_reject_noncanonical_endpoints_at_creation",
-        ) != Some(57)
-        {
-            return;
-        }
-        let stale = Page::<Size4KiB, RuntimeValidity>::containing_address(VirtAddrRT::new(
-            0x0001_0000_0000_1000,
-        ));
-        let zero = Page::containing_address(VirtAddrRT::zero());
-        let upper = Page::containing_address(VirtAddrRT::new(0xffff_8000_0000_0000));
-        set_cached_width(48);
+        with_address_mode(57, || {
+            let stale = Page::<Size4KiB, RuntimeValidity>::containing_address(VirtAddrRT::new(
+                0x0001_0000_0000_1000,
+            ));
+            let zero = Page::containing_address(VirtAddrRT::zero());
+            let upper = Page::containing_address(VirtAddrRT::new(0xffff_8000_0000_0000));
 
-        assert!(std::panic::catch_unwind(|| Page::range(stale, upper).into_iter()).is_err());
-        assert!(
-            std::panic::catch_unwind(|| Page::range_inclusive(zero, stale).into_iter()).is_err()
-        );
+            with_address_mode(48, || {
+                assert!(
+                    std::panic::catch_unwind(|| Page::range(stale, upper).into_iter()).is_err()
+                );
+                assert!(
+                    std::panic::catch_unwind(|| Page::range_inclusive(zero, stale).into_iter())
+                        .is_err()
+                );
+            });
+        });
     }
 
     #[test]

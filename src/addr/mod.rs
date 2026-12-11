@@ -26,8 +26,7 @@ pub use rt::{RuntimeValidity, VirtAddrRT};
 pub(crate) use validity::SavedBits;
 pub use validity::{FixedValidity, VirtAddrValidity};
 
-// Used by paging tests to simulate address-width changes in isolated processes without actually
-// reading or modifying CR4.
+// Used by paging tests to simulate address-width changes without reading or modifying CR4.
 #[cfg(all(test, target_arch = "x86_64", feature = "virt_addr_rt"))]
 pub(crate) use rt::tests as runtime_tests;
 
