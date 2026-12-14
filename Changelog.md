@@ -3,6 +3,8 @@
 ## Breaking changes
 
 - [Page Range types (`PageRange` and `PageRangeInclusive`) now jump the address space gap instead of panicking](https://github.com/rust-osdev/x86_64/pull/622)
+- [add `PageTableLevel::Five` for five-level paging](https://github.com/rust-osdev/x86_64/pull/619)
+  - To migrate, handle `PageTableLevel::Five` in exhaustive matches on `PageTableLevel`.
 
 ## New Features
 
