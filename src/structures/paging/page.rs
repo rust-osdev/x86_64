@@ -657,10 +657,6 @@ impl<S: PageSize, V: VirtAddrValidity> PageRange<S, V> {
     }
 
     /// Returns the number of pages in the range.
-    ///
-    /// With runtime validity, this uses the current address width at the time of the call.
-    /// An empty range does not access the cache. If the cache needs initialization, this must
-    /// run in Ring 0.
     #[inline]
     pub fn len(&self) -> u64 {
         if self.is_empty() {
@@ -670,8 +666,6 @@ impl<S: PageSize, V: VirtAddrValidity> PageRange<S, V> {
     }
 
     /// Returns the size in bytes of all pages within the range.
-    ///
-    /// The runtime address-width cache and Ring 0 requirements of [`Self::len`] apply.
     #[inline]
     pub fn size(&self) -> u64 {
         S::SIZE * self.len()
@@ -693,11 +687,6 @@ impl<S: PageSize, V: VirtAddrValidity> IntoIterator for PageRange<S, V> {
 }
 
 /// By-value [`PageRange`] iterator.
-///
-/// With runtime validity, stepping and size hints use the current cached address width.
-/// If the cache needs initialization, these operations must run in Ring 0.
-/// Do not continue using the iterator after changing the address width: its remaining
-/// pages and size hints may change, and its endpoints may no longer be canonical.
 #[derive(Clone, Debug)]
 pub struct PageRangeIter<S: PageSize = Size4KiB, V: VirtAddrValidity = FixedValidity<48>> {
     start: Page<S, V>,
@@ -805,10 +794,6 @@ impl<S: PageSize, V: VirtAddrValidity> PageRangeInclusive<S, V> {
     }
 
     /// Returns the number of pages in the range.
-    ///
-    /// With runtime validity, this uses the current address width at the time of the call.
-    /// An empty range does not access the cache. If the cache needs initialization, this must
-    /// run in Ring 0.
     #[inline]
     pub fn len(&self) -> u64 {
         if !self.is_empty() {
@@ -819,8 +804,6 @@ impl<S: PageSize, V: VirtAddrValidity> PageRangeInclusive<S, V> {
     }
 
     /// Returns the size in bytes of all pages within the range.
-    ///
-    /// The runtime address-width cache and Ring 0 requirements of [`Self::len`] apply.
     #[inline]
     pub fn size(&self) -> u64 {
         S::SIZE * self.len()
@@ -852,11 +835,6 @@ impl<S: PageSize, V: VirtAddrValidity> fmt::Debug for PageRangeInclusive<S, V> {
 }
 
 /// By-value [`PageRangeInclusive`] iterator.
-///
-/// With runtime validity, stepping and size hints use the current cached address width.
-/// If the cache needs initialization, these operations must run in Ring 0.
-/// Do not continue using the iterator after changing the address width: its remaining
-/// pages and size hints may change, and its endpoints may no longer be canonical.
 #[derive(Clone, Debug)]
 pub struct PageRangeInclusiveIter<S: PageSize = Size4KiB, V: VirtAddrValidity = FixedValidity<48>> {
     start: Page<S, V>,

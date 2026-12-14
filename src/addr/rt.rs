@@ -16,6 +16,12 @@ use super::{
 /// `CR4.LA57`. The first operation that needs the active mode initializes the cache. This policy
 /// is available only on `x86_64` with the `virt_addr_rt` feature, which enables `instructions`.
 /// Checked construction, canonicalization, and address-producing arithmetic must execute in Ring 0.
+///
+/// The address-space mode is typically selected early during initialization and remains unchanged.
+/// After changing `CR4.LA57`, call [`VirtAddrRT::refetch_virtual_address_bits`] before relying on
+/// operations using this policy to reflect the active mode. Until the cache is refreshed, the
+/// cached width may not match the active mode. Using values that depend on this policy across a
+/// mode change is unsupported and has no guarantees; it may produce unexpected results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RuntimeValidity;
 
@@ -176,8 +182,12 @@ impl VirtAddrGeneric<RuntimeValidity> {
     ///
     /// The first runtime-valid address operation initializes the cache automatically. Call this
     /// method after changing `CR4.LA57` and before resuming operations that create or validate
-    /// runtime-valid addresses. The caller is responsible for synchronizing the mode change with
-    /// other processors and threads.
+    /// runtime-valid addresses. Until the cache is refreshed, those operations may use the previous
+    /// address width and are not guaranteed to reflect the active mode.
+    ///
+    /// Refreshing the cache does not update or validate existing values. Using values that depend
+    /// on `RuntimeValidity` across a mode change is unsupported and has no guarantees. The caller is
+    /// responsible for synchronizing the mode change with other processors and threads.
     ///
     /// This method reads `CR4.LA57`, so it must execute in Ring 0.
     #[inline]

@@ -89,8 +89,7 @@ const unsafe fn new_truncate_with_bits<V: VirtAddrValidity>(
 /// - `VirtAddr57` (with `virt_addr_57`): A virtual address that is canonical under five-level
 ///   paging. (A 57-bit canonical virtual address.)
 /// - `VirtAddrRT` (on `x86_64` with `virt_addr_rt`): A virtual address that is canonical under the
-///   currently active address-space mode. Validity is checked only when an address is created. A later
-///   address-space mode change does not invalidate existing values.
+///   currently active address-space mode.
 ///
 /// ## Representation
 ///
@@ -124,15 +123,8 @@ const unsafe fn new_truncate_with_bits<V: VirtAddrValidity>(
 ///
 /// `VirtAddrRT` is available only on `x86_64` with the `virt_addr_rt` feature, which enables
 /// `instructions`. Operations that check the current address-space mode or produce a new
-/// runtime-valid address use a cached virtual-address width and must execute in Ring 0. The first
-/// such operation initializes the cache from `CR4.LA57`. Call
-/// `VirtAddrRT::refetch_virtual_address_bits` after changing the active address-space mode.
-///
-/// Validity is checked only when an address is created. A later address-space mode change does not
-/// invalidate existing values. Operations that subsequently produce a new address check the
-/// result against the cached mode at that time. After changing `CR4.LA57`, update the cache before
-/// creating or validating runtime-valid addresses. Use `is_valid_currently` to explicitly
-/// revalidate an existing address when current-mode checks are available.
+/// runtime-valid address use the cached virtual-address width and must execute in Ring 0. The first
+/// such operation initializes the cache from `CR4.LA57`.
 ///
 /// ## Usage
 ///
