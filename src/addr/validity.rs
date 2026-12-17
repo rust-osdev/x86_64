@@ -41,10 +41,12 @@ use core::hash::Hash;
 pub trait VirtAddrValidity: crate::sealed::Sealed + Copy + Ord + Hash {
     /// Returns the number of valid bits in the virtual address.
     ///
+    /// If the number of bits may change, this function should return the current number of bits.
+    ///
     /// This function is not used in const contexts for `FixedValidity`, where the number of bits is
     /// known as a const parameter. It is used for common code that is generic over validity
     /// policies, including `RuntimeValidity`.
-    fn bits() -> usize;
+    fn current_bits() -> usize;
 
     /// Returns the last canonical address in the lower half of this validity's
     /// address space.
@@ -57,7 +59,7 @@ pub trait VirtAddrValidity: crate::sealed::Sealed + Copy + Ord + Hash {
     /// address space.
     #[inline]
     fn upper_half_start() -> u64 {
-        u64::MAX << (Self::bits() - 1)
+        u64::MAX << (Self::current_bits() - 1)
     }
 }
 
@@ -74,14 +76,14 @@ impl crate::sealed::Sealed for FixedValidity<48> {}
 impl crate::sealed::Sealed for FixedValidity<57> {}
 
 impl VirtAddrValidity for FixedValidity<48> {
-    fn bits() -> usize {
+    fn current_bits() -> usize {
         48
     }
 }
 
 #[cfg(feature = "virt_addr_57")]
 impl VirtAddrValidity for FixedValidity<57> {
-    fn bits() -> usize {
+    fn current_bits() -> usize {
         57
     }
 }
