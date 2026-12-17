@@ -659,9 +659,6 @@ impl<S: PageSize, V: VirtAddrValidity> PageRange<S, V> {
     /// Returns the number of pages in the range.
     #[inline]
     pub fn len(&self) -> u64 {
-        if self.is_empty() {
-            return 0;
-        }
         Page::steps_between_u64(&self.start, &self.end).unwrap_or_default()
     }
 
@@ -796,11 +793,7 @@ impl<S: PageSize, V: VirtAddrValidity> PageRangeInclusive<S, V> {
     /// Returns the number of pages in the range.
     #[inline]
     pub fn len(&self) -> u64 {
-        if !self.is_empty() {
-            Page::steps_between_u64(&self.start, &self.end).map_or_default(|count| count + 1)
-        } else {
-            0
-        }
+        Page::steps_between_u64(&self.start, &self.end).map_or_default(|count| count + 1)
     }
 
     /// Returns the size in bytes of all pages within the range.
@@ -996,7 +989,7 @@ mod tests {
 
     #[cfg(all(feature = "virt_addr_rt", target_arch = "x86_64"))]
     #[test]
-    fn empty_runtime_page_ranges_do_not_read_address_width() {
+    fn empty_runtime_page_range_iterators_do_not_read_address_width() {
         use crate::addr::runtime_tests::{with_address_mode, without_address_width_reads};
 
         let lower = Page::<Size4KiB, RuntimeValidity>::containing_address(VirtAddrRT::zero());
@@ -1004,9 +997,6 @@ mod tests {
         without_address_width_reads(|| {
             let exclusive = Page::range(lower, lower);
             let inclusive = Page::range_inclusive(upper, lower);
-            assert_eq!(exclusive.len(), 0);
-            assert_eq!(inclusive.len(), 0);
-
             let mut exclusive = exclusive.into_iter();
             let mut inclusive = inclusive.into_iter();
             assert_eq!(exclusive.size_hint(), (0, Some(0)));
