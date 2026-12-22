@@ -3,6 +3,7 @@
 ## Breaking changes
 
 - [Page Range types (`PageRange` and `PageRangeInclusive`) now jump the address space gap instead of panicking](https://github.com/rust-osdev/x86_64/pull/622)
+- [Updating volatile crate migrates from old `Volatile` to new `VolatilePtr` wrappers, which affects `InterruptStackFrame`](https://github.com/rust-osdev/x86_64/pull/638)
 
 ## New Features
 
