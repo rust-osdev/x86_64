@@ -32,7 +32,7 @@ use core::ops::{
     Bound, Deref, Index, IndexMut, Range, RangeBounds, RangeFrom, RangeFull, RangeInclusive,
     RangeTo, RangeToInclusive,
 };
-use volatile::Volatile;
+use volatile::VolatileRef;
 
 use super::gdt::SegmentSelector;
 
@@ -1044,7 +1044,7 @@ impl InterruptStackFrame {
 
     /// Gives mutable access to the contents of the interrupt stack frame.
     ///
-    /// The `Volatile` wrapper is used because LLVM optimizations remove non-volatile
+    /// The `VolatileRef` wrapper is used because LLVM optimizations remove non-volatile
     /// modifications of the interrupt stack frame.
     ///
     /// ## Safety
@@ -1057,8 +1057,8 @@ impl InterruptStackFrame {
     /// Also, it is not fully clear yet whether modifications of the interrupt stack frame are
     /// officially supported by LLVM's x86 interrupt calling convention.
     #[inline]
-    pub unsafe fn as_mut(&mut self) -> Volatile<&mut InterruptStackFrameValue> {
-        Volatile::new(&mut self.0)
+    pub unsafe fn as_mut(&mut self) -> VolatileRef<'_, InterruptStackFrameValue> {
+        unsafe { VolatileRef::new((&mut self.0).into()) }
     }
 }
 
@@ -1762,7 +1762,11 @@ mod test {
         });
 
         unsafe {
-            frame.as_mut().update(|f| f.instruction_pointer += 2u64);
+            let mut volatile_ref = frame.as_mut();
+            volatile_ref.as_mut_ptr().update(|mut f| {
+                f.instruction_pointer += 2u64;
+                f
+            });
         }
     }
 }

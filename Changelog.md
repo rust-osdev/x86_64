@@ -3,6 +3,7 @@
 ## Breaking changes
 
 - [Page Range types (`PageRange` and `PageRangeInclusive`) now jump the address space gap instead of panicking](https://github.com/rust-osdev/x86_64/pull/622)
+- [volatile has been upgraded to 0.6. `InterruptStackFrame::as_mut` now returns `VolatileRef` instead of `Volatile`](https://github.com/rust-osdev/x86_64/pull/638)
 
 ## New Features
 
