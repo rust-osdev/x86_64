@@ -1018,7 +1018,7 @@ impl EntryOptions {
 /// This type derefs to an [`InterruptStackFrameValue`], which allows reading the actual values.
 ///
 /// This wrapper type ensures that no accidental modification of the interrupt stack frame
-/// occurs, which can cause undefined behavior (see the [`as_mut_ref`](InterruptStackFrame::as_mut_ref)
+/// occurs, which can cause undefined behavior (see the [`as_mut`](InterruptStackFrame::as_mut)
 /// method for more information).
 #[repr(transparent)]
 pub struct InterruptStackFrame(InterruptStackFrameValue);
@@ -1057,7 +1057,7 @@ impl InterruptStackFrame {
     /// Also, it is not fully clear yet whether modifications of the interrupt stack frame are
     /// officially supported by LLVM's x86 interrupt calling convention.
     #[inline]
-    pub unsafe fn as_mut_ref(&mut self) -> VolatileRef<'_, InterruptStackFrameValue> {
+    pub unsafe fn as_mut(&mut self) -> VolatileRef<'_, InterruptStackFrameValue> {
         unsafe { VolatileRef::new((&mut self.0).into()) }
     }
 }
@@ -1762,7 +1762,7 @@ mod test {
         });
 
         unsafe {
-            let mut volatile_ref = frame.as_mut_ref();
+            let mut volatile_ref = frame.as_mut();
             volatile_ref.as_mut_ptr().update(|mut f| {
                 f.instruction_pointer += 2u64;
                 f
