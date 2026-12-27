@@ -705,8 +705,7 @@ impl<S: PageSize, V: VirtAddrValidity> Iterator for PageRangeIter<S, V> {
     }
 
     fn nth(&mut self, n: usize) -> Option<Self::Item> {
-        if self.start < self.end
-            && let Some(plus_n) = Page::forward_checked_impl(self.start, n)
+        if let Some(plus_n) = Page::forward_checked_impl(self.start, n)
             && plus_n < self.end
         {
             self.start =
@@ -740,8 +739,7 @@ impl<S: PageSize, V: VirtAddrValidity> DoubleEndedIterator for PageRangeIter<S, 
     }
 
     fn nth_back(&mut self, n: usize) -> Option<Self::Item> {
-        if self.start < self.end
-            && let Some(minus_n) = Page::backward_checked_impl(self.end, n)
+        if let Some(minus_n) = Page::backward_checked_impl(self.end, n)
             && minus_n > self.start
         {
             self.end =
