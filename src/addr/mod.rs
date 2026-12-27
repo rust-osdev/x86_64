@@ -25,6 +25,10 @@ mod validity;
 pub use rt::{RuntimeValidity, VirtAddrRT};
 pub use validity::{FixedValidity, VirtAddrValidity};
 
+// Used by paging tests to simulate address-width changes without reading or modifying CR4.
+#[cfg(all(test, target_arch = "x86_64", feature = "virt_addr_rt"))]
+pub(crate) use rt::tests as runtime_tests;
+
 /// Canonicalizes the given address with the given number of bits.
 #[inline]
 pub(crate) const fn canonicalize_with_bits(addr: u64, bits: usize) -> u64 {
@@ -85,8 +89,7 @@ const unsafe fn new_truncate_with_bits<V: VirtAddrValidity>(
 /// - `VirtAddr57` (with `virt_addr_57`): A virtual address that is canonical under five-level
 ///   paging. (A 57-bit canonical virtual address.)
 /// - `VirtAddrRT` (on `x86_64` with `virt_addr_rt`): A virtual address that is canonical under the
-///   currently active address-space mode. Validity is checked only when an address is created. A later
-///   address-space mode change does not invalidate existing values.
+///   currently active address-space mode.
 ///
 /// ## Representation
 ///
@@ -120,15 +123,8 @@ const unsafe fn new_truncate_with_bits<V: VirtAddrValidity>(
 ///
 /// `VirtAddrRT` is available only on `x86_64` with the `virt_addr_rt` feature, which enables
 /// `instructions`. Operations that check the current address-space mode or produce a new
-/// runtime-valid address use a cached virtual-address width and must execute in Ring 0. The first
-/// such operation initializes the cache from `CR4.LA57`. Call
-/// `VirtAddrRT::refetch_virtual_address_bits` after changing the active address-space mode.
-///
-/// Validity is checked only when an address is created. A later address-space mode change does not
-/// invalidate existing values. Operations that subsequently produce a new address check the
-/// result against the cached mode at that time. After changing `CR4.LA57`, update the cache before
-/// creating or validating runtime-valid addresses. Use `is_valid_currently` to explicitly
-/// revalidate an existing address when current-mode checks are available.
+/// runtime-valid address use the cached virtual-address width and must execute in Ring 0. The first
+/// such operation initializes the cache from `CR4.LA57`.
 ///
 /// ## Usage
 ///
@@ -275,15 +271,7 @@ where
     where
         U: Into<u64>,
     {
-        self.align_down_u64(align.into())
-    }
-
-    /// Aligns the virtual address downwards to the given alignment.
-    ///
-    /// This variant accepts the alignment as a `u64` for internal users.
-    #[inline]
-    pub(crate) const fn align_down_u64(self, align: u64) -> Self {
-        Self::new_truncate(align_down(self.0, align))
+        Self::new_truncate(align_down(self.0, align.into()))
     }
 
     #[cfg_attr(not(feature = "step_trait"), allow(rustdoc::broken_intra_doc_links))]
@@ -316,6 +304,25 @@ where
 }
 
 impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
+    /// Aligns the virtual address downwards to the given alignment.
+    ///
+    /// The alignment is capped at `1 << 47` bytes so that rounding down preserves the
+    /// canonical sign bit for both 48-bit and 57-bit addresses without reading the current
+    /// address width. Larger alignments can be valid for 57-bit addresses, but no current
+    /// caller needs them.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `align` is not a power of two or exceeds `1 << 47` bytes.
+    #[inline]
+    pub(crate) const fn align_down_u64(self, align: u64) -> Self {
+        assert!(
+            align <= (1u64 << 47),
+            "alignment must not exceed 2^47 bytes"
+        );
+        VirtAddrGeneric(align_down(self.0, align), PhantomData)
+    }
+
     /// Creates a new virtual address, without any checks.
     ///
     /// ## Safety
@@ -472,11 +479,10 @@ impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
         }
     }
 
-    /// An implementation of steps_between that returns u64. Note that this
-    /// function always returns the exact bound, so it doesn't need to return a
-    /// lower and upper bound like steps_between does.
+    /// Returns the exact number of steps between two addresses at the current width.
+    #[inline]
     pub(crate) fn steps_between_u64(start: &Self, end: &Self) -> Option<u64> {
-        let mask = (1u64 << V::bits()) - 1;
+        let mask = (1u64 << V::current_bits()) - 1;
         (end.0 & mask).checked_sub(start.0 & mask)
     }
 
@@ -486,10 +492,10 @@ impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
         Self::forward_checked_u64(start, u64::try_from(count).ok()?)
     }
 
-    /// An implementation of forward_checked that takes u64 instead of usize.
+    /// Steps forward at the current width, skipping the address gap.
     #[inline]
     pub(crate) fn forward_checked_u64(start: Self, count: u64) -> Option<Self> {
-        let bits = V::bits();
+        let bits = V::current_bits();
         let mask = (1u64 << bits) - 1;
         let addr = (start.as_u64() & mask).checked_add(count)?;
         (addr <= mask).then(|| unsafe {
@@ -498,10 +504,10 @@ impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
         })
     }
 
-    /// An implementation of backward_checked that takes u64 instead of usize.
+    /// Steps backward at the current width, skipping the address gap.
     #[inline]
     pub(crate) fn backward_checked_u64(start: Self, count: u64) -> Option<Self> {
-        let bits = V::bits();
+        let bits = V::current_bits();
         let mask = (1u64 << bits) - 1;
         let addr = (start.0 & mask).checked_sub(count)?;
         // SAFETY: `bits` is the width of `V`.
@@ -562,7 +568,7 @@ impl<V: VirtAddrValidity> Add<u64> for VirtAddrGeneric<V> {
     #[track_caller]
     fn add(self, rhs: u64) -> Self::Output {
         unsafe {
-            self.checked_add_with_bits(rhs, V::bits())
+            self.checked_add_with_bits(rhs, V::current_bits())
                 .expect("attempt to add with overflow or resulted in non-canonical virtual address")
         }
     }
@@ -589,7 +595,7 @@ impl<V: VirtAddrValidity> Sub<u64> for VirtAddrGeneric<V> {
     #[track_caller]
     fn sub(self, rhs: u64) -> Self::Output {
         unsafe {
-            self.checked_sub_with_bits(rhs, V::bits()).expect(
+            self.checked_sub_with_bits(rhs, V::current_bits()).expect(
                 "attempt to subtract with overflow or resulted in non-canonical virtual address",
             )
         }

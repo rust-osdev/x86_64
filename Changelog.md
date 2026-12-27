@@ -3,10 +3,16 @@
 ## Breaking changes
 
 - [Page Range types (`PageRange` and `PageRangeInclusive`) now jump the address space gap instead of panicking](https://github.com/rust-osdev/x86_64/pull/622)
+- [add `PageTableLevel::Five` for five-level paging](https://github.com/rust-osdev/x86_64/pull/619)
+  - To migrate, handle `PageTableLevel::Five` in exhaustive matches on `PageTableLevel`.
 
 ## New Features
 
 - [Add `checked_add()` and `checked_sub()` to `VirtAddr`, `PhysAddr`, `Page`, and `PhysFrame`](https://github.com/rust-osdev/x86_64/pull/616)
+- [add 57-bit and runtime-validated virtual address types](https://github.com/rust-osdev/x86_64/pull/605)
+  - `VirtAddr57` and `VirtAddrRT` are available through the `virt_addr_57` and `virt_addr_rt` features.
+  - [add `VirtAddr57/RT` support for `Page`](https://github.com/rust-osdev/x86_64/pull/619)
+    - Generalize `Page` and page ranges over virtual-address validity policies, including five-level page indices.
 
 ## Fixes
 
