@@ -14,12 +14,12 @@ categories = ["no-std"]
 license = "MIT/Apache-2.0"
 name = "x86_64"
 repository = "https://github.com/rust-osdev/x86_64"
-version = "0.15.5"
+version = "0.16.0-rc.0"
 edition = "2024"
 rust-version = "1.98"
 
 [dependencies]
-bit_field = "0.10.1"
+bit_field = "0.10.4"
 bitflags = "2.3.2"
 volatile = "0.4.4"
 const_fn = "0.4.11"

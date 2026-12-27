@@ -187,6 +187,34 @@ impl VirtAddrGeneric<RuntimeValidity> {
     pub fn refetch_virtual_address_bits() {
         CURRENT_VIRTUAL_ADDRESS_BITS.store(read_current_virtual_address_bits(), Ordering::Relaxed);
     }
+
+    #[cfg_attr(not(feature = "step_trait"), allow(rustdoc::broken_intra_doc_links))]
+    /// Add an offset to a virtual address.
+    ///
+    /// This function performs normal arithmetic addition and doesn't jump the
+    /// address gap. If you're looking for a successor operation that jumps the
+    /// address gap, use [`Step::forward`].
+    ///
+    /// This function returns `None` on overflow or if the result is not a
+    /// canonical address.
+    #[inline]
+    pub fn checked_add(self, rhs: u64) -> Option<Self> {
+        unsafe { self.checked_add_with_bits(rhs, cached_virtual_address_bits()) }
+    }
+
+    #[cfg_attr(not(feature = "step_trait"), allow(rustdoc::broken_intra_doc_links))]
+    /// Subtract an offset from a virtual address.
+    ///
+    /// This function performs normal arithmetic subtraction and doesn't jump
+    /// the address gap. If you're looking for a predecessor operation that
+    /// jumps the address gap, use [`Step::backward`].
+    ///
+    /// This function returns `None` on overflow or if the result is not a
+    /// canonical address.
+    #[inline]
+    pub fn checked_sub(self, rhs: u64) -> Option<Self> {
+        unsafe { self.checked_sub_with_bits(rhs, cached_virtual_address_bits()) }
+    }
 }
 
 impl<V: VirtAddrValidity> VirtAddrGeneric<V> {
