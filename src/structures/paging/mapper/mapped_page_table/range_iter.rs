@@ -166,6 +166,10 @@ impl<P: PageTableFrameMapping> Iterator for MappedPageTableRangeInclusiveIter<'_
         // Find the end of the current contiguous range.
         let mut end = start;
         for mapped_page in &mut self.iter {
+            // Note: `checked_add` intentionally does not jump the address
+            // space gap, so ranges are always split between the lower and
+            // higher half. This iterator is only used for `Display`, where
+            // showing both halves separately is clearer.
             if Some(mapped_page) != end.checked_add(1) {
                 // The current item is no longer contiguous to the current range,
                 // so save it for next time.
